@@ -524,6 +524,8 @@ class ThermostatActuator:
 
         applied = False
         if str(getattr(state, "state", "")) != plan.hvac_mode:
+            if override_tracker is not None:
+                override_tracker.record_mode(entity_id, plan.hvac_mode, now_ts=now)
             if await self._async_call(
                 hass,
                 "set_hvac_mode",

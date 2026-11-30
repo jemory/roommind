@@ -877,6 +877,41 @@ class TestCacheAndTracker:
         assert tracker.check_external_change(hass, EID, state, {}, 21.0, now_ts=1010.0) is None
 
     @pytest.mark.asyncio
+    async def test_switching_mode_does_not_make_the_devices_stored_setpoint_manual(self) -> None:
+        """The unit reports its stored setpoint for the new mode; that is not a person."""
+        hass = _hass_f()
+        state = _state(
+            state="heat",
+            unit="°F",
+            current=72.0,
+            min_temp=50.0,
+            max_temp=80.0,
+            step=1.0,
+            hvac_modes=["heat", "off", "cool"],
+            fan_modes=["auto"],
+            supported_features=1,
+            temperature=79.0,
+        )
+        tracker = ThermostatOverrideTracker()
+        assert tracker.check_external_change(hass, EID, state, {}, 21.0, now_ts=990.0) is None
+
+        await _apply(
+            ThermostatActuator(),
+            hass,
+            state,
+            MODE_COOLING,
+            override_tracker=tracker,
+            now_ts=1000.0,
+        )
+        # The unit applies the mode and reports the cool setpoint it had stored.
+        state.state = "cool"
+        state.attributes["temperature"] = 66.0
+        state.attributes["min_temp"] = 60.0
+        state.attributes["max_temp"] = 90.0
+
+        assert tracker.check_external_change(hass, EID, state, {}, 21.0, now_ts=1030.0) is None
+
+    @pytest.mark.asyncio
     async def test_tracker_learns_the_clamped_setpoint_it_actually_sent(self) -> None:
         """A thermostat at its ceiling gets a clamped command, and its echo is still ours.
 

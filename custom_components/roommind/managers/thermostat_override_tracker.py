@@ -14,6 +14,8 @@ judgement is by value:
 * a candidate that matches the setpoint RoomMind last sent is its own
   echo, however late the device reports it — a cloud thermostat can take
   longer than a control cycle to show the change;
+* a setpoint that appears together with a mode change RoomMind just commanded
+  is the value the device stores for that mode, not a change at all;
 * everything else was changed by a person, a device program, or an automation
   and becomes a Central Plant override until its configured expiry.
 """
@@ -33,6 +35,8 @@ from ..utils.temp_utils import ha_temp_to_celsius
 # A cloud thermostat can report commands late and out of order.
 ECHO_HISTORY_SECONDS = 1800.0
 ECHO_HISTORY_LIMIT = 8
+# A mode switch reaches the device and comes back inside this window.
+MODE_SWITCH_GRACE_SECONDS = 300.0
 
 _UNAVAILABLE_STATES = ("unavailable", "unknown")
 
@@ -67,6 +71,7 @@ class _ObservedSetpoint:
     single_c: float | None
     low_c: float | None
     high_c: float | None
+    mode: str | None = None
 
 
 @dataclass
@@ -86,6 +91,7 @@ class ThermostatOverrideTracker:
     def __init__(self) -> None:
         self._sent: dict[str, list[_SentSetpoint]] = {}
         self._baseline: dict[str, _ObservedSetpoint] = {}
+        self._mode: dict[str, tuple[str, float]] = {}
 
     def record_sent(
         self,
@@ -112,6 +118,18 @@ class ThermostatOverrideTracker:
             )
         )
         self._sent[entity_id] = history[-ECHO_HISTORY_LIMIT:]
+
+    def record_mode(self, entity_id: str, hvac_mode: str | None, now_ts: float | None = None) -> None:
+        """Remember the HVAC mode RoomMind just commanded.
+
+        Putting the wall unit into another mode makes it report the setpoint it
+        stores for that mode — a Resideo keeps a heat value and a cool value —
+        which is nobody's decision and must not become an override.
+        """
+        if not entity_id or not hvac_mode:
+            return
+        now = time.time() if now_ts is None else now_ts
+        self._mode[entity_id] = (str(hvac_mode), now)
 
     def reset_baseline(self, entity_id: str) -> None:
         """Forget the last observation: the thermostat was unavailable and may come back changed."""
@@ -153,16 +171,33 @@ class ThermostatOverrideTracker:
             single_c=_to_celsius(hass, attributes.get("temperature"), entity_id),
             low_c=_to_celsius(hass, attributes.get("target_temp_low"), entity_id),
             high_c=_to_celsius(hass, attributes.get("target_temp_high"), entity_id),
+            mode=state_str,
         )
         if current.single_c is None and current.low_c is None and current.high_c is None:
             # No setpoint feedback yet (attribute-less integration or the
             # moment after a restart); this is not a valid observation.
             return None
 
+        now = time.time() if now_ts is None else now_ts
+
         previous = self._baseline.get(entity_id)
         if previous is None:
             # Startup or recovery from unavailability: this is what the wall
             # thermostat looks like, not a change somebody just made.
+            self._baseline[entity_id] = current
+            return None
+
+        commanded = self._mode.get(entity_id)
+        if (
+            previous.mode is not None
+            and current.mode != previous.mode
+            and commanded is not None
+            and current.mode == commanded[0]
+            and now - commanded[1] <= MODE_SWITCH_GRACE_SECONDS
+        ):
+            # RoomMind switched the mode itself; the setpoint that came back is the
+            # one the device stores for that mode, so take it as the new baseline
+            # instead of reading it as a person turning the dial.
             self._baseline[entity_id] = current
             return None
 
@@ -181,7 +216,6 @@ class ThermostatOverrideTracker:
             previous.single_c is None or abs(current.single_c - previous.single_c) > tolerance_c
         )
 
-        now = time.time() if now_ts is None else now_ts
         sent = self._sent.get(entity_id)
         if sent and any(self._matches_sent(s, current, tolerance_c) for s in sent):
             # Our own command coming back through the state machine. The match is

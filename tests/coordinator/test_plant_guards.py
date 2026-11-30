@@ -376,6 +376,27 @@ async def test_the_wall_change_echo_is_not_an_override(harness: Harness, fake_st
     assert "plant_override_heat" not in settings
 
 
+async def test_switching_to_cool_does_not_adopt_the_units_stored_setpoint(harness: Harness, fake_states):
+    """Changing mode makes the unit report the cool value it stores, not a decision.
+
+    That value became a plant override of 66 °F and cooled the house towards it.
+    """
+    fake_states.set("sensor.room_temp", "26.0", {"unit_of_measurement": "°C"})
+    fake_states.set("sensor.outdoor_temp", "25.0", {"unit_of_measurement": "°C"})
+    # A single-mode unit like the Resideo: RoomMind switches it between heat and cool.
+    fake_states.set(THERMOSTAT_ENTITY, "heat", {**DEFAULT_THERMOSTAT_ATTRIBUTES, "hvac_modes": ["off", "heat", "cool"]})
+    coordinator = await harness.seed({"living_room": make_room({"comfort_cool": 22.0})})
+    await harness.cycle()
+
+    # The unit switched to cool, and reports the 19 °C it keeps for cool mode.
+    state = fake_states.get(THERMOSTAT_ENTITY)
+    fake_states.set(THERMOSTAT_ENTITY, "cool", {**state.attributes, "temperature": 19.0})
+    await harness.cycle()
+
+    settings = coordinator.hass.data["roommind"]["store"].get_settings()
+    assert settings.get("plant_override_cool") is None
+
+
 async def test_an_expired_plant_override_is_cleared(harness: Harness, fake_states):
     coordinator = await harness.seed(
         {"living_room": make_room()},

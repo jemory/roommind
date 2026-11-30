@@ -390,6 +390,34 @@ def test_an_echo_is_ours_however_late_the_device_reports_it() -> None:
     assert _check(tracker, hass, _state(hass, "heat", temperature=23.0), now=1000.0 + 630) is None
 
 
+def test_a_setpoint_that_appears_with_a_commanded_mode_switch_is_not_manual() -> None:
+    """Changing mode makes the thermostat report the setpoint it stores for it.
+
+    A Resideo in cool mode reports its own stored cool value, not one RoomMind
+    sent; adopting that made the plant cool a room to 66 °F.
+    """
+    tracker, hass, _ = _setup()
+    tracker.record_mode(CENTRAL, "cool", now_ts=1000.0)
+    assert _check(tracker, hass, _state(hass, "cool", temperature=18.89), now=1030.0) is None
+    # The reading became the baseline, so the next look is quiet too.
+    assert _check(tracker, hass, _state(hass, "cool", temperature=18.89), now=1060.0) is None
+
+
+def test_a_mode_switch_roommind_did_not_command_is_still_manual() -> None:
+    tracker, hass, _ = _setup()
+    tracker.record_mode(CENTRAL, "heat", now_ts=1000.0)
+    result = _check(tracker, hass, _state(hass, "cool", temperature=18.89), now=1030.0)
+    assert result is not None
+    assert result["plant_override_cool"] == 18.89
+
+
+def test_a_stale_commanded_mode_does_not_suppress_a_later_change() -> None:
+    tracker, hass, _ = _setup()
+    tracker.record_mode(CENTRAL, "cool", now_ts=1000.0)
+    result = _check(tracker, hass, _state(hass, "cool", temperature=18.89), now=1000.0 + 3600)
+    assert result is not None
+
+
 def test_an_echo_of_an_earlier_command_is_still_ours() -> None:
     """A cloud device can report the commands out of order; either is our echo."""
     tracker, hass, _ = _setup()
