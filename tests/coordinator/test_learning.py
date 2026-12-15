@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -403,3 +403,93 @@ async def test_regressor_signature_is_applied_even_when_room_is_not_trainable(ha
     by_estimator = {id(call.args[0]): call.args[1] for call in apply.call_args_list}
     assert by_estimator[id(oriented)] == regressor_signature([180], False)
     assert by_estimator[id(connected)] == regressor_signature((), True)
+
+
+async def test_lux_sensor_replaces_oriented_solar_for_every_room(harness: Harness):
+    """A valid global lux reading is the regressor for plain and oriented rooms alike."""
+    coordinator = await harness.seed({"plain": make_room(), "oriented": make_room({"solar_azimuths": [180]})})
+    coordinator._current_q_solar = 0.8
+    coordinator._current_lux_q_solar = 0.42
+    cycles = [
+        _RoomCycle(area_id="plain", room=make_room()),
+        _RoomCycle(area_id="oriented", room=make_room({"solar_azimuths": [180]}), shading_factor=0.6),
+    ]
+
+    with patch("custom_components.roommind.coordinator.time.time", return_value=_FIXED_TS):
+        coordinator._refresh_room_q_solar(cycles, None)
+
+    assert coordinator._current_q_solar_by_room["plain"] == 0.42
+    assert coordinator._current_q_solar_by_room["oriented"] == 0.42
+    assert coordinator._room_q_solar(cycles[1]) == 0.42
+    assert coordinator._model_input_row(cycles[1], MODE_IDLE, 20.0)["model_solar"] == 0.252
+
+
+async def test_lux_reading_is_normalized_and_checked_for_staleness(harness: Harness):
+    """Daylight stale readings are rejected; a stable low night reading stays valid."""
+    coordinator = await harness.seed({}, settings={"solar_lux_sensor": "sensor.lux"})
+    state = harness.hass.states.set("sensor.lux", "60000")
+    state.last_updated = datetime.fromtimestamp(_FIXED_TS - 60, tz=UTC)
+
+    assert coordinator._read_current_lux_q_solar({"solar_lux_sensor": "sensor.lux"}, _FIXED_TS) == pytest.approx(0.6)
+
+    # A custom full-sun scale changes the normalized value.
+    scaled = coordinator._read_current_lux_q_solar(
+        {"solar_lux_sensor": "sensor.lux", "solar_lux_full_scale": 300000}, _FIXED_TS
+    )
+    assert scaled == pytest.approx(0.2)
+
+    state.last_updated = datetime.fromtimestamp(_FIXED_TS - 3600, tz=UTC)
+    assert coordinator._read_current_lux_q_solar({"solar_lux_sensor": "sensor.lux"}, _FIXED_TS) is None
+
+    night = datetime(2023, 6, 21, 23, 0, tzinfo=UTC).timestamp()
+    state.state = "4.0"
+    assert coordinator._read_current_lux_q_solar({"solar_lux_sensor": "sensor.lux"}, night) == 0.0
+    # A stale HIGH reading at night is not legitimate.
+    state.state = "60000"
+    assert coordinator._read_current_lux_q_solar({"solar_lux_sensor": "sensor.lux"}, night) is None
+
+    state.state = "unavailable"
+    assert coordinator._read_current_lux_q_solar({"solar_lux_sensor": "sensor.lux"}, night) is None
+
+
+async def test_regressor_signature_names_the_configured_lux_source(harness: Harness):
+    """Changing the lux entity or its scale must look like a new solar input."""
+    coordinator = await harness.seed(
+        {"living_room": make_room({"solar_azimuths": [180]})},
+        settings={"solar_lux_sensor": "sensor.lux_smoothed", "solar_lux_full_scale": 300000},
+    )
+    with patch.object(ThermalEKF, "apply_regressor_signature", autospec=True) as apply:
+        await harness.cycle()
+
+    living = coordinator._model_manager.get_estimator("living_room")
+    by_estimator = {id(call.args[0]): call.args[1] for call in apply.call_args_list}
+    assert by_estimator[id(living)] == regressor_signature(
+        [180], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=300000
+    )
+
+
+async def test_learning_pauses_when_the_configured_lux_sensor_is_unusable(harness: Harness):
+    """beta_s must never be trained on the modeled fallback while the signature says lux."""
+    coordinator = await harness.seed(
+        {"living_room": make_room()},
+        settings={"solar_lux_sensor": "sensor.missing_lux"},
+    )
+    coordinator._ekf_training.process = MagicMock()
+
+    await harness.cycle()
+
+    coordinator._ekf_training.process.assert_not_called()
+
+
+async def test_learning_uses_a_fresh_lux_reading(harness: Harness):
+    coordinator = await harness.seed(
+        {"living_room": make_room()},
+        settings={"solar_lux_sensor": "sensor.lux"},
+    )
+    state = harness.hass.states.set("sensor.lux", "50000")
+    state.last_updated = datetime.now(UTC)
+    coordinator._ekf_training.process = MagicMock()
+
+    await harness.cycle()
+
+    coordinator._ekf_training.process.assert_called_once()

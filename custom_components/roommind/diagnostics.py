@@ -10,7 +10,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 
-from .const import DEFAULT_CONTROL_MODE, DOMAIN, VERSION, get_central_plant_settings
+from .const import (
+    DEFAULT_CONTROL_MODE,
+    DEFAULT_SOLAR_LUX_FULL_SCALE,
+    DOMAIN,
+    VERSION,
+    get_central_plant_settings,
+)
 from .utils.history_store import DETAIL_FIELDS
 
 # v2 adds what a simulation needs to rebuild a setup (referenced entity states, the
@@ -391,6 +397,15 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
 
     # Central Plant: the shared forced-air system behind every room decision
     central_plant = _build_central_plant_snapshot(hass, settings, coordinator)
+    lux_sensor = str(settings.get("solar_lux_sensor") or "").strip()
+    lux_q = getattr(coordinator, "_current_lux_q_solar", None) if coordinator else None
+    solar = {
+        "lux_sensor": lux_sensor,
+        "lux_full_scale": settings.get("solar_lux_full_scale", DEFAULT_SOLAR_LUX_FULL_SCALE),
+        "source": "lux" if lux_sensor and lux_q is not None else ("lux-fallback" if lux_sensor else "modeled"),
+        "modeled_q_solar": getattr(coordinator, "_current_q_solar", None) if coordinator else None,
+        "lux_q_solar": lux_q,
+    }
 
     return {
         "schema_version": DIAGNOSTICS_SCHEMA_VERSION,
@@ -411,6 +426,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
         "recent_history": recent_history,
         "history_48h": history_48h,
         "central_plant": central_plant,
+        "solar": solar,
         "presence": {
             "enabled": settings.get("presence_enabled", False),
             "persons": settings.get("presence_persons", []),

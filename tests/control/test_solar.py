@@ -18,6 +18,7 @@ from custom_components.roommind.control.solar import (
     compute_q_solar_norm,
     diffuse_fraction,
     estimate_solar_ghi,
+    lux_to_q_solar,
     plane_of_array_irradiance,
     solar_azimuth,
     surface_irradiance_factor,
@@ -506,3 +507,34 @@ def test_plane_of_array_south_winter_exceeds_ghi():
     poa = plane_of_array_irradiance(41.9, 0.0, ts, 180.0)
     ghi = estimate_solar_ghi(41.9, 0.0, ts)
     assert poa > ghi > 0.0
+
+
+# ---------------------------------------------------------------------------
+# Lux solar input normalization
+# ---------------------------------------------------------------------------
+
+
+def test_lux_to_q_solar_normalizes_against_the_configured_full_scale():
+    assert lux_to_q_solar(50_000.0, 100_000.0) == pytest.approx(0.5)
+    # A tilted/sun-facing sensor can be calibrated by raising the full-sun scale.
+    assert lux_to_q_solar(75_000.0, 300_000.0) == pytest.approx(0.25)
+
+
+def test_lux_to_q_solar_clamps_at_full_sun():
+    assert lux_to_q_solar(250_000.0, 100_000.0) == 1.0
+
+
+def test_lux_to_q_solar_treats_night_floor_noise_as_zero():
+    assert lux_to_q_solar(0.0) == 0.0
+    assert lux_to_q_solar(4.27) == 0.0
+    assert lux_to_q_solar(12.0) > 0.0
+
+
+@pytest.mark.parametrize("lux", [None, -1.0, float("nan"), float("inf"), "not-a-number"])
+def test_lux_to_q_solar_rejects_unusable_readings(lux: object):
+    assert lux_to_q_solar(lux) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("scale", [0.0, -5.0, float("nan"), "bad"])
+def test_lux_to_q_solar_falls_back_to_the_default_scale(scale: object):
+    assert lux_to_q_solar(50_000.0, scale) == pytest.approx(0.5)  # type: ignore[arg-type]

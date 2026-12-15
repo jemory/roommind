@@ -1089,6 +1089,35 @@ async def test_save_settings(ws_hass, store, connection):
 
 
 @pytest.mark.asyncio
+async def test_save_settings_solar_lux_and_scale(ws_hass, store, connection):
+    """The optional lux source and its full-sun calibration persist and validate."""
+    import voluptuous as vol
+
+    await store.async_load()
+    await _save_settings(
+        ws_hass,
+        connection,
+        {
+            "id": 15,
+            "type": "roommind/settings/save",
+            "solar_lux_sensor": "sensor.lux_smoothed",
+            "solar_lux_full_scale": 300000,
+        },
+    )
+    settings = connection.send_result.call_args[0][1]["settings"]
+    assert settings["solar_lux_sensor"] == "sensor.lux_smoothed"
+    assert settings["solar_lux_full_scale"] == 300000
+
+    schema = websocket_save_settings._ws_schema
+    base = {"id": 1, "type": "roommind/settings/save"}
+    assert schema({**base, "solar_lux_full_scale": "100000"})["solar_lux_full_scale"] == 100000
+    with pytest.raises(vol.Invalid):
+        schema({**base, "solar_lux_full_scale": 5000})
+    with pytest.raises(vol.Invalid):
+        schema({**base, "solar_lux_full_scale": 2000000})
+
+
+@pytest.mark.asyncio
 async def test_save_settings_climate_control_refreshes_at_once(ws_hass, store, connection):
     """The panel toggle stops or resumes control and updates the switch entity now (#291)."""
     await store.async_load()
@@ -2446,6 +2475,29 @@ async def test_analytics_model_reports_solar_gain_now_and_today(ws_hass, store, 
     model = connection.send_result.call_args[0][1]["model"]
     assert model["solar_gain_now"] == pytest.approx(0.4)
     assert model["solar_gain_today_max"] == pytest.approx(0.6)
+
+
+@pytest.mark.asyncio
+async def test_analytics_solar_gain_now_uses_the_room_solar_regressor(ws_hass, store, connection):
+    """With oriented or lux input, solar_gain_now must use the room's own q_solar."""
+    await store.async_load()
+    await store.async_save_room("room_a", {"thermostats": ["climate.trv1"]})
+
+    est = _make_mock_estimator(model_dict={"Q_heat": 3.0, "Q_solar": 2.0, "Q_occupancy": 0.3})
+    est.get_model.return_value.Q_solar = 2.0
+    coordinator = _make_analytics_coordinator(
+        history_rows=[], estimator=est, rooms_live={"room_a": {"shading_factor": 0.5}}
+    )
+    coordinator._current_q_solar = 0.4
+    coordinator._current_q_solar_by_room = {"room_a": 0.2}
+    ws_hass.data[DOMAIN]["coordinator"] = coordinator
+
+    msg = {"id": 63, "type": "roommind/analytics/get", "area_id": "room_a"}
+    with patch("custom_components.roommind.services.analytics_service.clear_sky_peak_today", return_value=0.3):
+        await _get_analytics(ws_hass, connection, msg)
+
+    model = connection.send_result.call_args[0][1]["model"]
+    assert model["solar_gain_now"] == pytest.approx(0.2)
 
 
 def test_clear_sky_peak_today_follows_the_season():

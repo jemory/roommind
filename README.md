@@ -181,7 +181,7 @@ Why not just send the target: the thermostat senses temperature in one hallway. 
 
 Each Thermal Zone has its own Extended Kalman Filter. It learns the room's heat loss against outdoor air, its response to furnace heating and heat-pump cooling, its solar gain — and its coupling to the **House Reference Temperature**, both passive (`beta_f`) and while the blower mixes air through the ducts (`beta_fan`). Each room carries its own gain against a shared reference instead of a matrix of pairwise room conductances, which keeps estimation decoupled and identifiable from room thermistors alone.
 
-Two optional settings sharpen the inputs those gains are fitted against. A room's **solar orientation** makes the solar term irradiance on that room's own facade — direct sun at its true angle of incidence plus diffuse sky and ground reflection — instead of a horizontal-plane estimate that peaks at midday whatever way the windows face. A room's **connections** (through doorways, or sharing an open space) replace the whole-house mean with the weighted mean of the rooms it actually exchanges air with. A room that sets neither keeps the previous behaviour exactly, and changing either makes that room relearn just the affected parameters.
+Optional settings sharpen the inputs those gains are fitted against. A room's **solar orientation** makes the solar term irradiance on that room's own facade — direct sun at its true angle of incidence plus diffuse sky and ground reflection — instead of a horizontal-plane estimate that peaks at midday whatever way the windows face. A room's **connections** (through doorways, or sharing an open space) replace the whole-house mean with the weighted mean of the rooms it actually exchanges air with. An optional global **outdoor lux sensor** uses measured daylight instead of modeled irradiance as the solar regressor for every room; its `Full-sun illuminance` setting normalizes the reading to the model's full-sun fraction (100,000 lux by default, raise it for a tilted or sun-facing sensor). A room that sets none of these keeps the previous behaviour exactly. Changing orientation, connections or the lux source makes the affected model relearn only the affected parameters; while the lux sensor is missing or stale in daylight, RoomMind falls back to modeled irradiance and pauses learning so the solar coefficient is never fitted across two different inputs.
 
 ### Occupancy-Driven Room Priority and Occupancy Trends
 
@@ -338,7 +338,7 @@ Hard-refresh the browser: **Cmd+Shift+R** (Mac) or **Ctrl+Shift+R** (Windows/Lin
 - **Home Assistant** 2026.5 or newer
 - A ducted Central Plant behind **one** `climate.*` Central Thermostat (furnace, heat pump, or both) that reports `hvac_action`, and ideally `fan_mode`
 - At least one Home Assistant area with a temperature sensor
-- Optional: humidity, window, door, occupancy and CO₂/VOC sensors, weather entity, electricity price sensor, person entities, covers
+- Optional: humidity, window, door, occupancy and CO₂/VOC sensors, outdoor lux sensor, weather entity, electricity price sensor, person entities, covers
 
 No cloud services, no account: everything runs locally.
 

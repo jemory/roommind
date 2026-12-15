@@ -48,6 +48,28 @@ async def test_schema_version_and_location_rounded(hass, mock_config_entry):
     assert "ha_version" in integ
 
 
+@pytest.mark.asyncio
+async def test_solar_block_reports_the_active_regressor_source(hass, mock_config_entry):
+    coordinator = _make_coordinator()
+    coordinator._current_q_solar = 0.4
+    coordinator._current_lux_q_solar = 0.6
+    _setup(hass, {}, coordinator, {})
+    hass.data[DOMAIN]["store"].get_settings.return_value = {
+        "solar_lux_sensor": "sensor.lux_smoothed",
+        "solar_lux_full_scale": 300000,
+    }
+
+    result = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+
+    assert result["solar"] == {
+        "lux_sensor": "sensor.lux_smoothed",
+        "lux_full_scale": 300000,
+        "source": "lux",
+        "modeled_q_solar": 0.4,
+        "lux_q_solar": 0.6,
+    }
+
+
 def test_entity_states_cover_every_referenced_entity(hass):
     states = {
         "sensor.t": _state("21.3", unit_of_measurement="°C", device_class="temperature"),

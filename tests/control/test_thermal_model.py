@@ -1748,6 +1748,50 @@ def test_regressor_signature_canonicalises_the_azimuths():
     assert regressor_signature([360, 0], False)["solar"] == "0"
 
 
+def test_regressor_signature_names_the_lux_sensor_and_scale():
+    signature = regressor_signature(
+        [225],
+        False,
+        lux_sensor="  sensor.lux_smoothed  ",
+        lux_full_scale=300_000,
+    )
+    assert signature["solar"] == "lux:sensor.lux_smoothed@300000"
+    # Same sensor and scale in a different numeric spelling must not look like a new input.
+    assert regressor_signature(
+        [225], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=300000.0
+    ) == signature
+
+
+def test_apply_regressor_signature_relearns_beta_s_for_lux_and_scale_changes():
+    ekf = _ekf_with_parameters(alpha_house=0.55, beta_s=7.5)
+
+    reset = ekf.apply_regressor_signature(
+        regressor_signature([180], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=100_000)
+    )
+    assert reset == ("beta_s",)
+    assert ekf._x[ThermalEKF._STATE_BETA_S] == pytest.approx(ThermalEKF._DEFAULT_BETA_S)
+    assert ekf._x[ThermalEKF._STATE_ALPHA_HOUSE] == pytest.approx(0.55)
+
+    # Re-applying the same lux input is a no-op.
+    ekf._x[ThermalEKF._STATE_BETA_S] = 1.7
+    assert (
+        ekf.apply_regressor_signature(
+            regressor_signature(
+                [180], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=100_000.0
+            )
+        )
+        == ()
+    )
+    assert ekf._x[ThermalEKF._STATE_BETA_S] == pytest.approx(1.7)
+
+    # Changing the full-sun scale changes the units, so beta_s must be learned again.
+    reset = ekf.apply_regressor_signature(
+        regressor_signature([180], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=300_000)
+    )
+    assert reset == ("beta_s",)
+    assert ekf._x[ThermalEKF._STATE_BETA_S] == pytest.approx(ThermalEKF._DEFAULT_BETA_S)
+
+
 def test_reset_parameter_restores_the_prior_and_drops_correlations():
     ekf = _initialized_ekf()
     idx = ThermalEKF._STATE_BETA_S
@@ -1818,6 +1862,18 @@ def test_regressor_round_trips_through_persistence():
 
     assert data["regressor"] == {"solar": "180,225", "ref": "local"}
     assert ThermalEKF.from_dict(data).regressor == {"solar": "180,225", "ref": "local"}
+
+
+def test_lux_regressor_round_trips_through_persistence():
+    ekf = _initialized_ekf()
+    ekf.apply_regressor_signature(
+        regressor_signature([225, 180], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=300_000)
+    )
+
+    data = ekf.to_dict()
+
+    assert data["regressor"] == {"solar": "lux:sensor.lux_smoothed@300000", "ref": "global"}
+    assert ThermalEKF.from_dict(data).regressor == data["regressor"]
 
 
 def test_from_dict_without_a_regressor_falls_back_to_the_legacy_inputs():

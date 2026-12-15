@@ -20,6 +20,7 @@ The loop is deliberately a pipeline:
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
@@ -43,6 +44,7 @@ from .const import (
     DEFAULT_COMFORT_HEAT,
     DEFAULT_ECO_COOL,
     DEFAULT_ECO_HEAT,
+    DEFAULT_SOLAR_LUX_FULL_SCALE,
     DOMAIN,
     GLOBAL_ENTITY_UNIQUE_IDS,
     HISTORY_ROTATE_CYCLES,
@@ -55,6 +57,10 @@ from .const import (
     OUTDOOR_UNAVAILABLE_NOTIFICATION_ID,
     OUTDOOR_UNAVAILABLE_NOTIFY_CYCLES,
     OVERRIDE_TURN_ON_REFRESH_DELAY_S,
+    SOLAR_LUX_FLOOR_LUX,
+    SOLAR_LUX_FULL_SCALE_MAX,
+    SOLAR_LUX_FULL_SCALE_MIN,
+    SOLAR_LUX_STALE_AFTER_S,
     TARGET_REASON_AWAY,
     TARGET_REASON_HOUSE,
     TARGET_REASON_OVERRIDE,
@@ -87,7 +93,9 @@ from .control.solar import (
     build_oriented_solar_series,
     build_solar_series,
     compute_q_solar_norm,
+    lux_to_q_solar,
     plane_of_array_irradiance,
+    solar_elevation,
 )
 from .control.thermal_model import RoomModelManager, regressor_signature
 from .control.thermostat_actuator import ActuationResult, ThermostatActuator
@@ -310,6 +318,9 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         self._history_write_count: int = 0
         self._history_rotate_count: int = 0
         self._current_q_solar: float = 0.0
+        # Normalized outdoor lux reading for this cycle, or None when no lux
+        # sensor is configured, its state is unusable, or it is stale in daylight.
+        self._current_lux_q_solar: float | None = None
         # Per-room oriented solar gain (normalised W/m2 / 1000), keyed by area_id.
         # Rooms without exterior-glazing azimuths keep ``self._current_q_solar``.
         self._current_q_solar_by_room: dict[str, float] = {}
@@ -375,6 +386,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         # per-room solar estimates so every room uses the same weather snapshot.
         cloud_coverage = self._read_cloud_coverage(settings)
         self._current_q_solar = self._read_current_q_solar(settings, cloud_coverage, cloud_coverage_known=True)
+        self._current_lux_q_solar = self._read_current_lux_q_solar(settings, now)
         await self._price_manager.async_update(settings, self._async_load_price_history)
         self._load_learned_state(store, settings)
 
@@ -738,13 +750,65 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             cloud_coverage,
         )
 
-    def _refresh_room_q_solar(self, cycles: list[_RoomCycle], cloud_coverage: float | None) -> None:
-        """Compute every room's oriented solar gain from one timestamp and one weather read.
+    @staticmethod
+    def _solar_lux_config(settings: dict) -> tuple[str, float]:
+        """Return the configured lux entity and its sanitized full-sun scale."""
+        entity = str(settings.get("solar_lux_sensor") or "").strip()
+        raw_scale = settings.get("solar_lux_full_scale", DEFAULT_SOLAR_LUX_FULL_SCALE)
+        try:
+            scale = float(raw_scale)
+        except (TypeError, ValueError):
+            scale = DEFAULT_SOLAR_LUX_FULL_SCALE
+        if (
+            not math.isfinite(scale)
+            or scale < SOLAR_LUX_FULL_SCALE_MIN
+            or scale > SOLAR_LUX_FULL_SCALE_MAX
+        ):
+            scale = DEFAULT_SOLAR_LUX_FULL_SCALE
+        return entity, scale
 
-        A room with no exterior glazing azimuths keeps ``self._current_q_solar``,
-        the unoriented horizontal-plane value every room received before the
-        feature existed. Oriented rooms receive the mean plane-of-array
-        irradiance over their azimuths, normalised the same way (W/m2 / 1000).
+    def _read_current_lux_q_solar(self, settings: dict, now: float) -> float | None:
+        """Read the configured outdoor lux sensor as a normalized q_solar.
+
+        A missing, unparseable or negative reading returns None. A reading
+        whose HA state has not updated within ``SOLAR_LUX_STALE_AFTER_S`` is
+        also treated as unavailable in daylight, or at night when it is above
+        the night floor; a stale night reading at the floor is ignored safely
+        because it maps to zero. The caller falls back to modeled irradiance
+        and pauses EKF learning when this returns None.
+        """
+        entity, full_scale = self._solar_lux_config(settings)
+        if not entity:
+            return None
+        state = self.hass.states.get(entity)
+        if state is None or state.state in ("unavailable", "unknown"):
+            return None
+        try:
+            lux = float(state.state)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(lux) or lux < 0.0:
+            return None
+        elevation = solar_elevation(self.hass.config.latitude, self.hass.config.longitude, now)
+        stamp = getattr(state, "last_updated", None) or getattr(state, "last_changed", None)
+        if stamp is not None:
+            try:
+                age = now - stamp.timestamp()
+            except (AttributeError, TypeError, ValueError):
+                age = None
+            if age is not None and age > SOLAR_LUX_STALE_AFTER_S and (elevation > 0.0 or lux > SOLAR_LUX_FLOOR_LUX):
+                return None
+        return lux_to_q_solar(lux, full_scale)
+
+    def _refresh_room_q_solar(self, cycles: list[_RoomCycle], cloud_coverage: float | None) -> None:
+        """Give every room this cycle's solar gain regressor.
+
+        When a valid outdoor lux reading is available, every non-outdoor room
+        uses the same normalized sensor value; it is a measured proxy for the
+        actual solar input and does not need facade orientation. Otherwise a
+        room with no exterior glazing azimuths keeps ``self._current_q_solar``
+        (unoriented horizontal GHI) and oriented rooms receive the mean
+        plane-of-array irradiance over their azimuths, normalised the same way.
         """
         ts = time.time()
         latitude = self.hass.config.latitude
@@ -752,6 +816,9 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         result: dict[str, float] = {}
         for cycle in cycles:
             if cycle.is_outdoor:
+                continue
+            if self._current_lux_q_solar is not None:
+                result[cycle.area_id] = self._current_lux_q_solar
                 continue
             azimuths = room_solar_azimuths(cycle.room)
             if not azimuths:
@@ -1700,6 +1767,12 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         temp_map: Mapping[str, float] = temperatures if temperatures is not None else {}
         include_set: Collection[str] = included if included is not None else ()
         learning_disabled = set(settings.get("learning_disabled_rooms", []))
+        lux_entity, lux_scale = self._solar_lux_config(settings)
+        # A configured but unusable lux sensor must not let the EKF learn beta_s
+        # against the modeled-irradiance fallback: the signature stays on lux,
+        # learning pauses, and resumes with the same parameter once a fresh
+        # reading returns.
+        lux_learning_blocked = bool(lux_entity) and self._current_lux_q_solar is None
         for cycle in cycles:
             if cycle.is_outdoor:
                 continue
@@ -1708,14 +1781,25 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             azimuths = room_solar_azimuths(cycle.room)
             local_reference = bool(reference_weights(topology, cycle.area_id, include_set))
             self._model_manager.get_estimator(cycle.area_id).apply_regressor_signature(
-                regressor_signature(azimuths, local_reference)
+                regressor_signature(
+                    azimuths,
+                    local_reference,
+                    lux_sensor=lux_entity,
+                    lux_full_scale=lux_scale,
+                )
             )
             mean_charge, _ = self._rebound_tracker.step(cycle.area_id, ekf_mode, dt_minutes)
             display_mode = room_states.get(cycle.area_id, {}).get("mode", MODE_IDLE)
             self._note_room_mode(cycle.area_id, display_mode)
             current_temp = cycle.current_temp_raw
             outdoor_temp = self.outdoor_temp_effective
-            if cycle.area_id in learning_disabled or current_temp is None or outdoor_temp is None or ekf_mode is None:
+            if (
+                cycle.area_id in learning_disabled
+                or current_temp is None
+                or outdoor_temp is None
+                or ekf_mode is None
+                or lux_learning_blocked
+            ):
                 self._model_inputs.pop(cycle.area_id, None)
                 self._ekf_training.clear(cycle.area_id)
                 continue

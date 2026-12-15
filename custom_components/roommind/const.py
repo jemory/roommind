@@ -190,6 +190,18 @@ SOLAR_GROUND_ALBEDO: float = 0.2
 # Below this solar elevation the beam term divides by a vanishing sine and the
 # remaining irradiance is treated as all-diffuse (sin 2.9 deg).
 SOLAR_MIN_BEAM_SIN_ELEVATION: float = 0.05
+# Optional outdoor lux sensor used as the solar regressor instead of modeled
+# irradiance. q_solar is a full-sun fraction; this is the lux reading that
+# corresponds to q = 1 (roughly 1000 W/m² for a horizontal illuminance sensor).
+DEFAULT_SOLAR_LUX_FULL_SCALE: float = 100_000.0
+SOLAR_LUX_FULL_SCALE_MIN: float = 10_000.0
+SOLAR_LUX_FULL_SCALE_MAX: float = 1_000_000.0
+# A stable night reading is legitimate, so staleness is only checked while the
+# sun is above the horizon.
+SOLAR_LUX_STALE_AFTER_S: int = 1800
+# Sub-floor night noise from the sensor is treated as zero so it cannot excite
+# the EKF's beta_s learning.
+SOLAR_LUX_FLOOR_LUX: float = 10.0
 COVER_POS_DEADBAND: int = 20  # min position change (%) to trigger motor movement
 COVER_REOPEN_STEP: int = 40  # min partial reopening (%) within a shading episode
 COVER_REOPEN_HOLD_SECONDS: int = 3600  # min time since the last move before a partial reopening

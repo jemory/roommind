@@ -351,6 +351,8 @@ export interface GlobalSettings {
   control_mode?: "mpc" | "bangbang";
   comfort_weight?: number;
   weather_entity?: string;
+  solar_lux_sensor?: string;
+  solar_lux_full_scale?: number;
   outdoor_unavailable_notify?: boolean;
   climate_control_active?: boolean;
   learning_disabled_rooms?: string[];

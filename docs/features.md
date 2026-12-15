@@ -88,6 +88,8 @@ Set the room's **solar orientation** and the model uses the sun actually strikin
 
 If the room's blinds already have an orientation configured, "Copy from blinds" fills the same directions in one click. A room that sets nothing keeps the horizontal-plane estimate.
 
+An optional **outdoor lux sensor** in Settings → Sensors replaces the modeled irradiance with measured daylight as the solar input every room's model learns from. The reading is normalized against a configurable full-sun illuminance (default 100,000 lux; raise it for a sensor facing the sun or reading high compared with the modeled scale). Changing or clearing the sensor makes each room relearn only its solar gain. If the sensor is missing, unparseable or stale during daylight, the model falls back to the modeled irradiance for control and pauses learning until a fresh reading returns. Cover decisions and forecasts keep using modeled irradiance, so existing shading behaviour is unchanged.
+
 
 ## Occupancy and Room Priority
 

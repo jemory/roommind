@@ -21,7 +21,7 @@ Identifiability normalization (C = 1):
   beta_h = Q_heat/C         [degC/h]  heating rate
   beta_c = Q_cool/C         [degC/h]  cooling rate
   beta_fan = Q_fan/C        [degC/h]  blower mixing rate at full fan
-  beta_s = Q_solar/C        [degC/h per kW/m²]  solar gain rate
+  beta_s = Q_solar/C        [degC/h per unit q_solar]  solar gain rate
   beta_o = Q_occupancy/C    [degC/h]  occupancy heat gain rate
   beta_f = Q_fast/C         [degC/h]  air/mass offset rate
 
@@ -41,6 +41,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
+from ..const import DEFAULT_SOLAR_LUX_FULL_SCALE
 from .rebound import (
     MODE_CIRCULATING,
     drive_for_mode,
@@ -68,7 +69,13 @@ _ALPHA_RECOVERY_MAX_EKF_VERSION = 6
 LEGACY_SOLAR_REGRESSOR = "legacy"
 
 
-def regressor_signature(solar_azimuths: Sequence[int], local_reference: bool) -> dict[str, str]:
+def regressor_signature(
+    solar_azimuths: Sequence[int],
+    local_reference: bool,
+    *,
+    lux_sensor: str = "",
+    lux_full_scale: float = DEFAULT_SOLAR_LUX_FULL_SCALE,
+) -> dict[str, str]:
     """Describe the inputs a room's parameters are fitted against.
 
     ``beta_s`` is only meaningful for one solar input, and ``alpha_house`` and
@@ -82,12 +89,26 @@ def regressor_signature(solar_azimuths: Sequence[int], local_reference: bool) ->
             unoriented horizontal-plane estimate.
         local_reference: True when the room couples to a neighbour-weighted
             reference instead of the whole-house mean.
+        lux_sensor: configured outdoor lux entity. When non-empty it replaces
+            both the azimuthal and the horizontal irradiance as the solar
+            regressor, so the signature names the sensor and its full-sun scale.
+        lux_full_scale: lux value corresponding to q_solar = 1 (full sun).
 
     Returns:
         ``{"solar": <signature>, "ref": "global"|"local"}``.
     """
-    azimuths = sorted({int(round(float(azimuth))) % 360 for azimuth in solar_azimuths})
-    solar = LEGACY_SOLAR_REGRESSOR if not azimuths else ",".join(str(azimuth) for azimuth in azimuths)
+    sensor = lux_sensor.strip()
+    if sensor:
+        try:
+            scale = float(lux_full_scale)
+        except (TypeError, ValueError):
+            scale = DEFAULT_SOLAR_LUX_FULL_SCALE
+        if not math.isfinite(scale) or scale <= 0.0:
+            scale = DEFAULT_SOLAR_LUX_FULL_SCALE
+        solar = f"lux:{sensor}@{scale:g}"
+    else:
+        azimuths = sorted({int(round(float(azimuth))) % 360 for azimuth in solar_azimuths})
+        solar = LEGACY_SOLAR_REGRESSOR if not azimuths else ",".join(str(azimuth) for azimuth in azimuths)
     return {"solar": solar, "ref": "local" if local_reference else "global"}
 
 
@@ -132,7 +153,7 @@ class RCModel:
     DEFAULT_U: float = 0.12  # 1/h  -- outdoor heat loss rate (U/C)
     DEFAULT_Q_HEAT: float = 4.0  # degC/h -- heating rate (Q_heat/C)
     DEFAULT_Q_COOL: float = 3.5  # degC/h -- cooling rate (Q_cool/C)
-    DEFAULT_Q_SOLAR: float = 0.0  # degC/h per kW/m² GHI -- solar gain
+    DEFAULT_Q_SOLAR: float = 0.0  # degC/h per unit q_solar -- solar gain
     DEFAULT_Q_OCCUPANCY: float = 0.0  # degC/h -- occupancy heat gain
     DEFAULT_Q_FAST: float = 0.0  # degC/h -- air/mass offset rate
     DEFAULT_U_HOUSE: float = 0.20  # 1/h  -- house coupling rate (U_house/C)
@@ -186,7 +207,7 @@ class RCModel:
                 heating, negative = cooling); with the default C = 1 this is the
                 learned ``beta`` rate of the running system.
             dt_minutes: time step in minutes.
-            q_solar: normalized solar irradiance (GHI/1000, 0-1).
+            q_solar: normalized full-sun solar input (0-1), from modeled irradiance or a lux sensor.
             q_residual: legacy thermal-mass afterglow fraction (0-1). Only
                 applied while ``Q_active == 0`` so the residual heat of a
                 stopped radiator/UFH is not double-counted.
@@ -299,7 +320,7 @@ class RCModel:
             T_outdoor_series: outdoor temps per step [degC].
             Q_active_series: C-normalized active rate per step [degC/h].
             dt_minutes: duration of each step in minutes.
-            q_solar_series: normalized solar irradiance per step (GHI/1000).
+            q_solar_series: normalized full-sun solar input per step (0-1).
             q_residual_series: legacy residual heat fraction per step (0-1).
             q_occupancy_series: occupancy signal per step (0 or 1).
             q_rebound_series: signed mean forced-air charge per step (-1..1).
@@ -433,7 +454,7 @@ class ThermalEKF:
       beta_h       = Q_heat/C  heating rate [degC/h]
       beta_c       = Q_cool/C  cooling rate [degC/h]
       beta_fan     = Q_fan/C  blower mixing rate at full fan [degC/h]
-      beta_s       = Q_solar/C  solar gain rate [degC/h per kW/m²]
+      beta_s       = Q_solar/C  solar gain rate [degC/h per unit q_solar]
       beta_o       = Q_occupancy/C  occupancy gain rate [degC/h]
       beta_f       = Q_fast/C  air/mass offset rate [degC/h]
 
@@ -840,7 +861,7 @@ class ThermalEKF:
                 'circulating', 'idle').
             dt_minutes: time since last call [min].
             power_fraction: fraction of max heating/cooling power applied (0-1).
-            q_solar: normalized solar irradiance (GHI/1000, 0-1).
+            q_solar: normalized full-sun solar input (0-1), from modeled irradiance or a lux sensor.
             q_residual: legacy residual heat fraction; accepted for backward
                 compatibility and no longer used by the forced-air model.
             q_occupancy: occupancy signal (0 = unoccupied, 1 = occupied).

@@ -27,6 +27,8 @@ from .const import (
     OVERRIDE_CUSTOM,
     OVERRIDE_TYPES,
     PRICE_SHIFT_MODES,
+    SOLAR_LUX_FULL_SCALE_MAX,
+    SOLAR_LUX_FULL_SCALE_MIN,
     VENTILATION_DOMAINS,
     build_override_live,
     get_central_plant_settings,
@@ -143,6 +145,8 @@ _SETTINGS_SAVE_FIELDS = (
     "control_mode",
     "comfort_weight",
     "weather_entity",
+    "solar_lux_sensor",
+    "solar_lux_full_scale",
     "outdoor_unavailable_notify",
     "climate_control_active",
     "learning_disabled_rooms",
@@ -891,6 +895,10 @@ async def websocket_get_settings(
         vol.Optional("control_mode"): vol.In([CONTROL_MODE_MPC, CONTROL_MODE_BANGBANG]),
         vol.Optional("comfort_weight"): vol.Coerce(float),
         vol.Optional("weather_entity"): str,
+        vol.Optional("solar_lux_sensor"): str,
+        vol.Optional("solar_lux_full_scale"): vol.All(
+            vol.Coerce(float), vol.Range(min=SOLAR_LUX_FULL_SCALE_MIN, max=SOLAR_LUX_FULL_SCALE_MAX)
+        ),
         vol.Optional("outdoor_unavailable_notify"): bool,
         vol.Optional("climate_control_active"): bool,
         vol.Optional("learning_disabled_rooms"): [str],

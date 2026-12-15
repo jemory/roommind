@@ -119,6 +119,8 @@ const SETTINGS: [keyof GlobalSettings, SettingSync][] = [
   ["control_mode", plain("controlMode", "mpc")],
   ["comfort_weight", plain("comfortWeight", 70)],
   ["weather_entity", plain("weatherEntity", "")],
+  ["solar_lux_sensor", plain("solarLuxSensor", "")],
+  ["solar_lux_full_scale", plain("solarLuxFullScale", 100000)],
   ["outdoor_unavailable_notify", plain("outdoorUnavailableNotify", true)],
   ["prediction_enabled", plain("predictionEnabled", true)],
   // Goes out with every switch-on like switch.roommind_vacation: without it vacation does nothing.
@@ -208,6 +210,8 @@ export class RsSettings extends LitElement {
   @state() private _controlMode: "mpc" | "bangbang" = "mpc";
   @state() private _comfortWeight = 70;
   @state() private _weatherEntity = "";
+  @state() private _solarLuxSensor = "";
+  @state() private _solarLuxFullScale = 100000;
   @state() private _outdoorUnavailableNotify = true;
   @state() private _predictionEnabled = true;
   @state() private _vacationActive = false;
@@ -508,6 +512,8 @@ export class RsSettings extends LitElement {
           .outdoorTempSensor=${this._outdoorTempSensor}
           .outdoorHumiditySensor=${this._outdoorHumiditySensor}
           .weatherEntity=${this._weatherEntity}
+          .solarLuxSensor=${this._solarLuxSensor}
+          .solarLuxFullScale=${this._solarLuxFullScale}
           .outdoorUnavailableNotify=${this._outdoorUnavailableNotify}
           @setting-changed=${this._onSettingChanged}
         ></rs-settings-sensors>`;
@@ -717,6 +723,12 @@ export class RsSettings extends LitElement {
           const name =
             this.hass.states[this._weatherEntity]?.attributes?.friendly_name ?? this._weatherEntity;
           parts.push(localize("settings.summary.weather", l, { name: String(name) }));
+        }
+        if (this._solarLuxSensor) {
+          const name =
+            this.hass.states[this._solarLuxSensor]?.attributes?.friendly_name ??
+            this._solarLuxSensor;
+          parts.push(localize("settings.summary.solar_lux", l, { name: String(name) }));
         }
         return {
           text: parts.length ? parts.join(" · ") : localize("settings.summary.not_set_up", l),

@@ -405,6 +405,10 @@ async def build_analytics_data(
             # EKF uncertainty: sqrt(P[0][0]) as proxy for sigma_e
             sigma_proxy = math.sqrt(max(est._P[0][0], 0.0))
             has_occupancy_sensors = len(room_config.get("occupancy_sensors", [])) > 0
+            per_room_q = getattr(coordinator, "_current_q_solar_by_room", None)
+            room_q = per_room_q.get(area_id) if isinstance(per_room_q, dict) else None
+            if not isinstance(room_q, (int, float)):
+                room_q = getattr(coordinator, "_current_q_solar", 0.0)
             model_info = {
                 "confidence": est.confidence,
                 "daily_history": [
@@ -439,10 +443,10 @@ async def build_analytics_data(
                 "house_coupling_learned": _observed(est, _ALPHA_HOUSE_STATE),
                 # When the room tends to be occupied, for the comfort card's outlook
                 "occupancy_trend_24h": _occupancy_trend(coordinator, area_id),
-                # Q_solar is the gain at full sun (1000 W/m²); these are what it means now and today
+                # Q_solar is the gain at full sun (q_solar = 1); these are what it means now and today
                 "solar_gain_now": round(
                     rc_model.Q_solar
-                    * coordinator._current_q_solar
+                    * room_q
                     * coordinator.rooms.get(area_id, {}).get("shading_factor", 1.0),
                     3,
                 ),

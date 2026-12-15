@@ -17,7 +17,13 @@ import math
 import time
 from datetime import UTC
 
-from ..const import SOLAR_GROUND_ALBEDO, SOLAR_MIN_BEAM_SIN_ELEVATION, SOLAR_WINDOW_TILT_DEG
+from ..const import (
+    DEFAULT_SOLAR_LUX_FULL_SCALE,
+    SOLAR_GROUND_ALBEDO,
+    SOLAR_LUX_FLOOR_LUX,
+    SOLAR_MIN_BEAM_SIN_ELEVATION,
+    SOLAR_WINDOW_TILT_DEG,
+)
 
 # Solar constant (W/m²) — TSI at 1 AU
 _SOLAR_CONSTANT: float = 1361.0
@@ -312,6 +318,41 @@ def compute_q_solar_norm(
     ``beta_c``.
     """
     return estimate_solar_ghi(latitude, longitude, timestamp, cloud_coverage) / 1000.0
+
+
+def lux_to_q_solar(
+    lux: float | None,
+    full_scale: float = DEFAULT_SOLAR_LUX_FULL_SCALE,
+) -> float | None:
+    """Normalize an outdoor lux reading to the model's full-sun q_solar scale.
+
+    ``q_solar`` is a dimensionless fraction of full sun, matching ``GHI / 1000``
+    for modeled irradiance. The caller configures *full_scale* as the lux
+    reading that represents full sun, so a tilted or sun-facing sensor can be
+    calibrated without changing the EKF's parameterization.
+
+    Returns:
+        ``None`` for a missing/invalid reading (unavailable, non-finite or
+        negative), ``0.0`` for a reading at or below the night floor, otherwise
+        the clamped fraction in ``(0, 1]``.
+    """
+    if lux is None:
+        return None
+    try:
+        value = float(lux)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0.0:
+        return None
+    try:
+        scale = float(full_scale)
+    except (TypeError, ValueError):
+        scale = DEFAULT_SOLAR_LUX_FULL_SCALE
+    if not math.isfinite(scale) or scale <= 0.0:
+        scale = DEFAULT_SOLAR_LUX_FULL_SCALE
+    if value <= SOLAR_LUX_FLOOR_LUX:
+        return 0.0
+    return max(0.0, min(1.0, value / scale))
 
 
 def build_solar_series(

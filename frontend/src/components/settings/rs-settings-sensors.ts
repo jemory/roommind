@@ -3,6 +3,7 @@
  */
 import { html, css, nothing } from "lit";
 import { RsSettingsBase } from "./rs-settings-base";
+import "../shared/rs-number-field";
 import { customElement, property } from "lit/decorators.js";
 import type { HomeAssistant, HassEntity } from "../../types";
 import { localize } from "../../utils/localize";
@@ -15,6 +16,8 @@ export class RsSettingsSensors extends RsSettingsBase {
   @property({ type: String }) public outdoorTempSensor = "";
   @property({ type: String }) public outdoorHumiditySensor = "";
   @property({ type: String }) public weatherEntity = "";
+  @property({ type: String }) public solarLuxSensor = "";
+  @property({ type: Number }) public solarLuxFullScale = 100000;
   @property({ type: Boolean }) public outdoorUnavailableNotify = true;
 
   private _filterTemperature = (entity: HassEntity): boolean => {
@@ -23,6 +26,10 @@ export class RsSettingsSensors extends RsSettingsBase {
 
   private _filterHumidity = (entity: HassEntity): boolean => {
     return entity.attributes?.device_class === "humidity";
+  };
+
+  private _filterIlluminance = (entity: HassEntity): boolean => {
+    return entity.attributes?.device_class === "illuminance";
   };
 
   private _getSensorValue(entityId: string): number | null {
@@ -115,6 +122,44 @@ export class RsSettingsSensors extends RsSettingsBase {
         ></ha-entity-picker>
         <span class="field-hint">${localize("settings.weather_entity_hint", l)}</span>
       </div>
+
+      <div class="settings-section">
+        <ha-entity-picker
+          .hass=${this.hass}
+          .value=${this.solarLuxSensor}
+          .includeDomains=${["sensor"]}
+          .entityFilter=${this._filterIlluminance}
+          .label=${localize("settings.solar_lux_sensor", l)}
+          allow-custom-entity
+          @value-changed=${(e: CustomEvent) => {
+            const v = (e.detail?.value as string) ?? "";
+            if (v !== this.solarLuxSensor) this._fire("solarLuxSensor", v);
+          }}
+        ></ha-entity-picker>
+        <span class="field-hint">${localize("settings.solar_lux_sensor_hint", l)}</span>
+      </div>
+
+      ${
+        this.solarLuxSensor
+          ? html`
+              <div class="settings-section">
+                <rs-number-field
+                  kind="number"
+                  .hass=${this.hass}
+                  .label=${localize("settings.solar_lux_full_scale", l)}
+                  .hint=${localize("settings.solar_lux_full_scale_hint", l)}
+                  suffix="lx"
+                  .min=${10000}
+                  .max=${1000000}
+                  .step=${1000}
+                  .value=${this.solarLuxFullScale}
+                  @value-changed=${(e: CustomEvent<{ value: number }>) =>
+                    this._fire("solarLuxFullScale", e.detail.value)}
+                ></rs-number-field>
+              </div>
+            `
+          : nothing
+      }
 
       <div class="settings-section">
         <rs-list-row
