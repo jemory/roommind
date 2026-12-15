@@ -53,6 +53,7 @@ class TestFlush:
             can_cool=False,
             power_fraction=0.8,
             q_solar=0.0,
+            shade_closed_fraction=0.0,
             q_residual=0.0,
             q_occupancy=0.0,
             q_rebound=None,
@@ -90,8 +91,8 @@ class TestFlush:
         )
         model_manager.update.assert_not_called()
 
-    def test_flush_applies_shading_to_solar(self, mgr, model_manager):
-        """q_solar passed to update should be multiplied by shading_factor."""
+    def test_flush_passes_raw_solar_and_closed_fraction(self, mgr, model_manager):
+        """q_solar stays raw; the EKF learns shading from the closed fraction."""
         mgr._accumulated_dt["room1"] = 3.0
         mgr._accumulated_mode["room1"] = "idle"
         mgr._accumulated_pf["room1"] = 1.0
@@ -102,10 +103,11 @@ class TestFlush:
             can_heat=True,
             can_cool=False,
             q_solar=100.0,
-            shading_factor=0.5,
+            shade_closed_fraction=0.5,
         )
         _, kwargs = model_manager.update.call_args
-        assert kwargs["q_solar"] == pytest.approx(50.0)
+        assert kwargs["q_solar"] == pytest.approx(100.0)
+        assert kwargs["shade_closed_fraction"] == pytest.approx(0.5)
 
     def test_flush_uses_argument_fallbacks_without_accumulated_values(self, mgr, model_manager):
         """A direct flush without a batch still consumes the optional inputs."""
@@ -155,7 +157,7 @@ class TestProcess:
         current_temp=20.0,
         T_outdoor=5.0,
         q_residual=0.0,
-        shading_factor=1.0,
+        shade_closed_fraction=0.0,
         q_solar=0.0,
         can_heat=True,
         can_cool=False,
@@ -510,7 +512,7 @@ class TestProcess:
             window_open=False,
             raw_open=False,
             q_residual=0.0,
-            shading_factor=1.0,
+            shade_closed_fraction=0.0,
             q_solar=0.0,
             can_heat=False,
             can_cool=True,
@@ -533,7 +535,7 @@ class TestProcess:
             window_open=False,
             raw_open=False,
             q_residual=0.0,
-            shading_factor=1.0,
+            shade_closed_fraction=0.0,
             q_solar=0.0,
             can_heat=False,
             can_cool=True,
@@ -555,7 +557,7 @@ class TestProcess:
             window_open=False,
             raw_open=False,
             q_residual=0.0,
-            shading_factor=1.0,
+            shade_closed_fraction=0.0,
             q_solar=0.0,
             can_heat=False,
             can_cool=True,
@@ -573,7 +575,7 @@ class TestProcess:
                 **self.COMMON,
                 "dt_minutes": EKF_UPDATE_MIN_DT,
                 "q_solar": 0.5,  # per-room oriented value from the coordinator
-                "shading_factor": 0.6,  # still applied here, not twice
+                "shade_closed_fraction": 0.6,
                 "T_house": 24.0,  # this room's local reference
             },
             ekf_mode="idle",
@@ -582,7 +584,8 @@ class TestProcess:
             raw_open=False,
         )
         kwargs = model_manager.update.call_args.kwargs
-        assert kwargs["q_solar"] == pytest.approx(0.3)
+        assert kwargs["q_solar"] == pytest.approx(0.5)
+        assert kwargs["shade_closed_fraction"] == pytest.approx(0.6)
         assert kwargs["T_house"] == 24.0
 
 
@@ -598,7 +601,7 @@ class TestRealModelIntegration:
             window_open=False,
             raw_open=False,
             q_residual=0.0,
-            shading_factor=1.0,
+            shade_closed_fraction=0.0,
             q_solar=0.0,
             can_heat=True,
             can_cool=True,
@@ -624,7 +627,7 @@ class TestRealModelIntegration:
             window_open=False,
             raw_open=False,
             q_residual=0.0,
-            shading_factor=1.0,
+            shade_closed_fraction=0.0,
             q_solar=0.0,
             can_heat=True,
             can_cool=True,
@@ -645,7 +648,7 @@ class TestRealModelIntegration:
             window_open=False,
             raw_open=False,
             q_residual=0.0,
-            shading_factor=1.0,
+            shade_closed_fraction=0.0,
             q_solar=0.0,
             can_heat=True,
             can_cool=False,
@@ -722,7 +725,7 @@ class TestResyncAfterGap:
         window_open=False,
         raw_open=False,
         q_residual=0.0,
-        shading_factor=1.0,
+        shade_closed_fraction=0.0,
         q_solar=0.0,
         can_heat=True,
         can_cool=False,
@@ -825,7 +828,7 @@ def test_set_model_manager_replaces_the_target():
         window_open=False,
         raw_open=False,
         q_residual=0.0,
-        shading_factor=1.0,
+        shade_closed_fraction=0.0,
         q_solar=0.0,
         can_heat=True,
         can_cool=False,

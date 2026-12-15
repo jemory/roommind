@@ -466,6 +466,21 @@ export class RsAnalyticsModel extends LitElement {
             : undefined,
       });
     }
+    if (m?.has_covers) {
+      tiles.push({
+        id: "shade_effectiveness",
+        icon: "mdi:blinds-horizontal",
+        value:
+          m.shade_learned && m.shade_effectiveness != null
+            ? formatPercent(Math.round(m.shade_effectiveness * 100), this.hass)
+            : null,
+        detail: m.shade_learned
+          ? localize("analytics.shade_effectiveness_sub", l, {
+              value: formatPercent(Math.round((m.shade_effectiveness ?? 0) * 100), this.hass),
+            })
+          : localize("analytics.shade_unmeasured", l),
+      });
+    }
     if (model && m?.has_occupancy_sensors) {
       tiles.push({
         id: "occupancy_gain",

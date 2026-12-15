@@ -303,6 +303,8 @@ async def test_cover_positions_feed_the_shading_factor(harness: Harness, fake_st
     data = await harness.cycle()
 
     assert data["rooms"]["living_room"]["shading_factor"] < 1.0
+    assert data["rooms"]["living_room"]["shading_factor"] == pytest.approx(0.65)
+    assert data["rooms"]["living_room"]["shade_closed_fraction"] == pytest.approx(1.0)
     assert data["rooms"]["living_room"]["blind_position"] == 0
 
 

@@ -38,6 +38,8 @@ class EkfTrainingManager:
         # dt-weighted mean door coupling of the batch.
         self._accumulated_mix: dict[str, float] = {}
         self._accumulated_supply: dict[str, float] = {}
+        # dt-weighted mean cover closure of the batch.
+        self._accumulated_shade: dict[str, float] = {}
         # Rooms whose model temperature follows the measurement. After a restart or
         # skipped cycles it is stale, and learning the jump to the current reading as
         # one cycle's change dragged the model off (#478).
@@ -60,7 +62,7 @@ class EkfTrainingManager:
         can_cool: bool,
         q_solar: float,
         q_residual: float = 0.0,
-        shading_factor: float = 1.0,
+        shade_closed_fraction: float = 0.0,
         q_occupancy: float = 0.0,
         T_house: float | None = None,
         door_mix_factor: float = 1.0,
@@ -79,6 +81,7 @@ class EkfTrainingManager:
         self._accumulated_house_dt.pop(area_id, None)
         mix = self._accumulated_mix.pop(area_id, door_mix_factor)
         supply = self._accumulated_supply.pop(area_id, door_supply_factor)
+        shade = self._accumulated_shade.pop(area_id, shade_closed_fraction)
         if accumulated > 0 and prev_mode is not None:
             self._model_manager.update(
                 area_id,
@@ -89,7 +92,8 @@ class EkfTrainingManager:
                 can_heat=can_heat,
                 can_cool=can_cool,
                 power_fraction=pf,
-                q_solar=q_solar * shading_factor,
+                q_solar=q_solar,
+                shade_closed_fraction=shade,
                 q_residual=q_residual,
                 q_occupancy=q_occupancy,
                 q_rebound=q_rebound,
@@ -108,7 +112,7 @@ class EkfTrainingManager:
         window_open: bool,
         raw_open: bool,
         q_residual: float,
-        shading_factor: float,
+        shade_closed_fraction: float,
         q_solar: float,
         can_heat: bool,
         can_cool: bool,
@@ -137,7 +141,7 @@ class EkfTrainingManager:
                 can_cool,
                 q_solar,
                 q_residual=q_residual,
-                shading_factor=shading_factor,
+                shade_closed_fraction=shade_closed_fraction,
                 q_occupancy=q_occupancy,
                 T_house=T_house,
                 door_mix_factor=door_mix_factor,
@@ -165,7 +169,7 @@ class EkfTrainingManager:
                 can_cool,
                 q_solar,
                 q_residual=q_residual,
-                shading_factor=shading_factor,
+                shade_closed_fraction=shade_closed_fraction,
                 q_occupancy=q_occupancy,
                 T_house=T_house,
                 door_mix_factor=door_mix_factor,
@@ -188,7 +192,7 @@ class EkfTrainingManager:
                     can_cool,
                     q_solar,
                     q_residual=q_residual,
-                    shading_factor=shading_factor,
+                    shade_closed_fraction=shade_closed_fraction,
                     q_occupancy=q_occupancy,
                     T_house=T_house,
                     door_mix_factor=door_mix_factor,
@@ -215,6 +219,8 @@ class EkfTrainingManager:
                 self._accumulated_mix[area_id] = (old_mix * old_dt + door_mix_factor * dt_minutes) / new_dt
                 old_supply = self._accumulated_supply.get(area_id, door_supply_factor)
                 self._accumulated_supply[area_id] = (old_supply * old_dt + door_supply_factor * dt_minutes) / new_dt
+                old_shade = self._accumulated_shade.get(area_id, shade_closed_fraction)
+                self._accumulated_shade[area_id] = (old_shade * old_dt + shade_closed_fraction * dt_minutes) / new_dt
             self._accumulated_dt[area_id] = new_dt
             self._accumulated_mode[area_id] = ekf_mode
 
@@ -225,6 +231,7 @@ class EkfTrainingManager:
                 self._accumulated_house_dt.pop(area_id, None)
                 batch_mix = self._accumulated_mix.pop(area_id, door_mix_factor)
                 batch_supply = self._accumulated_supply.pop(area_id, door_supply_factor)
+                batch_shade = self._accumulated_shade.pop(area_id, shade_closed_fraction)
                 self._model_manager.update(
                     area_id,
                     current_temp,
@@ -234,7 +241,8 @@ class EkfTrainingManager:
                     can_heat=can_heat,
                     can_cool=can_cool,
                     power_fraction=pf,
-                    q_solar=q_solar * shading_factor,
+                    q_solar=q_solar,
+                    shade_closed_fraction=batch_shade,
                     q_residual=q_residual,
                     q_occupancy=q_occupancy,
                     q_rebound=batch_rebound,
@@ -264,6 +272,7 @@ class EkfTrainingManager:
         self._accumulated_house_dt.pop(area_id, None)
         self._accumulated_mix.pop(area_id, None)
         self._accumulated_supply.pop(area_id, None)
+        self._accumulated_shade.pop(area_id, None)
 
     def remove_room(self, area_id: str) -> None:
         """Clean up all state for a removed room."""

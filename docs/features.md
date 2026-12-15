@@ -186,6 +186,8 @@ What the automation does:
 
 Cover decisions also use the plant's plan: if shading changes how much the plan expects to heat or cool, the covers react to that, not only to the raw solar estimate. A south-facing room can therefore be shaded *before* the compressor starts, instead of cooling the sun's heat with electricity.
 
+The **cover-shade effectiveness** is learned per room instead of assumed. It describes the share of solar *heat* blocked when covers are fully closed (interior curtains block much less heat than light), and starts from a 0.35 prior. When covers move between open and closed while the sun is out, the room model separates that effect from its open-cover solar gain; otherwise the prior stays and is reported as still learning. The same learned value drives how far RoomMind closes covers to remove a predicted excess and is shown as a tile in the analytics model card. Changing the cover setup makes the room relearn its solar gain. The analytics chart also has a **solar contribution** panel (gain with covers versus covers open) and a **covers closed** panel on the same time axis, so the gap shows how much heat the covers actually kept out.
+
 ## Schedules and targets
 
 ### House target and house schedule

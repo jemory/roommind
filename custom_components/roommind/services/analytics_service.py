@@ -17,6 +17,7 @@ from ..const import (
     DEFAULT_COMFORT_COOL,
     DEFAULT_COMFORT_HEAT,
     DEFAULT_CONTROL_MODE,
+    DEFAULT_COVER_SHADING_EFFECTIVENESS,
     DEFAULT_ECO_COOL,
     DEFAULT_ECO_HEAT,
     DEFAULT_OUTDOOR_COOLING_MIN,
@@ -110,6 +111,7 @@ _BETA_FAN_STATE = 5
 _SOLAR_STATE = 6
 _OCCUPANCY_STATE = 7
 _FAST_STATE = 8
+_SHADE_STATE = 9
 # A gain counts as learned once its variance fell below this share of its start value
 LEARNED_VARIANCE_SHARE = 0.25
 
@@ -164,6 +166,8 @@ def _csv_to_points(rows: list[dict]) -> list[dict]:
                 "window_open": row.get("window_open", "") in ("True", "true", "1"),
                 "heating_power": _safe_float(row.get("heating_power", "")),
                 "solar_irradiance": _safe_float(row.get("solar_irradiance", "")),
+                "solar_q": _safe_float(row.get("solar_q", "")),
+                "cover_closed_fraction": _safe_float(row.get("cover_closed_fraction", "")),
                 "blind_position": _safe_int(row.get("blind_position", "")),
                 "cover_reason": row.get("cover_reason", ""),
                 "device_setpoint": _safe_float(row.get("device_setpoint", "")),
@@ -348,6 +352,8 @@ async def build_analytics_data(
 
     room_config = store.get_room(area_id) or {}
     climate_mode = room_config.get("climate_mode", "auto")
+    has_covers = bool(room_config.get("covers") or room_config.get("read_only_covers"))
+    est = None
     stats = compute_period_stats(sorted(history + detail, key=lambda p: p["ts"]), climate_mode)
     # The model's error one hour ahead on this range; the line replaces the stored 3-min prediction
     backtest_figures: dict | None = None
@@ -361,6 +367,18 @@ async def build_analytics_data(
     else:
         for point in history + detail:
             point["predicted_temp"] = None
+    if est is not None:
+        beta_s = est.get_model().Q_solar
+        for point in history + detail:
+            model_solar = point.get("model_solar")
+            solar_q = point.get("solar_q")
+            if isinstance(model_solar, (int, float)):
+                point["solar_gain"] = round(beta_s * model_solar, 3)
+            if has_covers and isinstance(solar_q, (int, float)):
+                point["solar_gain_open"] = round(beta_s * solar_q, 3)
+            closed = point.get("cover_closed_fraction")
+            if has_covers and isinstance(closed, (int, float)):
+                point["cover_closed_pct"] = round(100.0 * max(0.0, min(1.0, closed)), 1)
     # Only the figures need the run starts, bucket extremes and model inputs; 90 days of
     # points would carry them. The control variables (effective temp, priority, openings,
     # house temperature) stay: they are one number per point and the page draws them.
@@ -369,6 +387,8 @@ async def build_analytics_data(
         del point["room_temp_max"], point["room_temp_min"]
         for f in MODEL_INPUT_FIELDS:
             del point[f]
+        point.pop("solar_q", None)
+        point.pop("cover_closed_fraction", None)
 
     rhythm: dict | None = None
     if history_store:
@@ -405,6 +425,9 @@ async def build_analytics_data(
             # EKF uncertainty: sqrt(P[0][0]) as proxy for sigma_e
             sigma_proxy = math.sqrt(max(est._P[0][0], 0.0))
             has_occupancy_sensors = len(room_config.get("occupancy_sensors", [])) > 0
+            shade_effectiveness = getattr(est, "shade_effectiveness", None)
+            if not isinstance(shade_effectiveness, (int, float)):
+                shade_effectiveness = DEFAULT_COVER_SHADING_EFFECTIVENESS
             per_room_q = getattr(coordinator, "_current_q_solar_by_room", None)
             room_q = per_room_q.get(area_id) if isinstance(per_room_q, dict) else None
             if not isinstance(room_q, (int, float)):
@@ -435,6 +458,9 @@ async def build_analytics_data(
                 "has_occupancy_sensors": has_occupancy_sensors,
                 "solar_learned": _observed(est, _SOLAR_STATE),
                 "occupancy_learned": _observed(est, _OCCUPANCY_STATE),
+                "has_covers": has_covers,
+                "shade_effectiveness": round(float(shade_effectiveness), 3),
+                "shade_learned": _observed(est, _SHADE_STATE),
                 # Central Forced-Air model: how fast the blower mixes the room with the house
                 # (1/h) and how strongly it couples to it passively, both learned
                 "fan_mix_rate": round(rc_model.Q_fan, 3),
@@ -506,13 +532,11 @@ async def build_analytics_data(
                     outdoor_now,
                     len(target_forecast),
                 )
-                # Shading factor from current cover positions
+                # Shading factor from the current cover positions and learned shade effectiveness
                 live = coordinator.rooms.get(area_id, {})
-                _shading = 1.0
-                if live.get("blind_position") is not None:
-                    from ..managers.cover_manager import compute_shading_factor
-
-                    _shading = compute_shading_factor([live["blind_position"]])
+                _shading = live.get("shading_factor")
+                if not isinstance(_shading, (int, float)):
+                    _shading = 1.0
                 solar_series = build_forecast_solar_series(
                     hass.config.latitude,
                     hass.config.longitude,

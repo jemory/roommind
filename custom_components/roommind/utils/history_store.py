@@ -24,6 +24,10 @@ MODEL_INPUT_FIELDS = (
     "model_door_mix",
     "model_door_supply",
 )
+SOLAR_CONTEXT_FIELDS = (
+    "solar_q",
+    "cover_closed_fraction",
+)
 
 DETAIL_FIELDS = [
     "timestamp",
@@ -66,6 +70,8 @@ DETAIL_FIELDS = [
     "fan_circulating",
     # What the model learned from (analytics backtest), see MODEL_INPUT_FIELDS
     *MODEL_INPUT_FIELDS,
+    # Raw solar input and observed cover closure for the analytics explanation
+    *SOLAR_CONTEXT_FIELDS,
 ]
 START_FIELDS = {
     MODE_HEATING: "heat_starts",
@@ -168,6 +174,7 @@ class HistoryStore:
                     "door_open": data.get("door_open", ""),
                     "fan_circulating": data.get("fan_circulating", ""),
                     **{field: data.get(field, "") for field in MODEL_INPUT_FIELDS},
+                    **{field: data.get(field, "") for field in SOLAR_CONTEXT_FIELDS},
                     **{key: int(mode == run and previous != run) for run, key in START_FIELDS.items()},
                 }
             )
@@ -318,6 +325,7 @@ class HistoryStore:
                 "effective_temp",
                 "priority_weight",
                 *MODEL_INPUT_FIELDS,
+                *SOLAR_CONTEXT_FIELDS,
             ):
                 vals = [v for r in bucket if (v := self._float(r.get(field, ""))) is not None]
                 avg_row[field] = round(sum(vals) / len(vals), 2) if vals else ""

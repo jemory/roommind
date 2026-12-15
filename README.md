@@ -197,7 +197,7 @@ An **Exterior Opening** is a window or door to the outdoors: while it is open he
 
 ### Whole-Home Coordinated Window Shades
 
-Shades are decided for the whole home, not per device: RoomMind lowers covers before the sun would push a room past its cooling target, closes them at night, leaves them up while a window is open (if configured) and pauses automatic control when someone moves one by hand. Read-only covers (manual blinds, numeric position sensors) are read for shading and never driven.
+Shades are decided for the whole home, not per device: RoomMind lowers covers before the sun would push a room past its cooling target, closes them at night, leaves them up while a window is open (if configured) and pauses automatic control when someone moves one by hand. Read-only covers (manual blinds, numeric position sensors) are read for shading and never driven. RoomMind also learns each room's **cover-shade effectiveness** — how much solar heat its covers actually block when closed, with a 0.35 prior, learned only from sunlit periods where the covers move — and uses it both in the room model and when deciding how far to close. The analytics chart's solar-contribution and covers-closed panels show the model's solar gain with the covers versus covers open.
 
 ### Predictive Control vs. Simple
 

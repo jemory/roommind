@@ -10,7 +10,6 @@ from homeassistant.core import HomeAssistant
 
 from ..const import (
     COVER_HYSTERESIS,
-    COVER_MAX_EFFECTIVENESS,
     COVER_MIN_HOLD_SECONDS,
     COVER_POS_DEADBAND,
     COVER_POS_SCALE,
@@ -21,6 +20,7 @@ from ..const import (
     COVER_TRANSITION_SETTLE_S,
     COVER_USER_CONFLICT_THRESHOLD,
     COVER_USER_OVERRIDE_MINUTES,
+    DEFAULT_COVER_SHADING_EFFECTIVENESS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,12 +36,14 @@ _COVER_DOMAIN = "cover."
 
 def compute_shading_factor(
     positions: list[int],
-    max_effectiveness: float = COVER_MAX_EFFECTIVENESS,
+    effectiveness: float = DEFAULT_COVER_SHADING_EFFECTIVENESS,
 ) -> float:
     """Compute solar shading factor [0..1] from cover positions.
 
     HA convention: position 0 = fully closed, 100 = fully open.
-    Returns 1.0 when fully open (no shading), (1-max_effectiveness) when fully closed.
+    Returns 1.0 when fully open (no shading), (1-effectiveness) when fully
+    closed. The effectiveness is the share of solar heat gain blocked, not
+    the share of light blocked.
 
     *positions* may combine the motorized covers with the room's read-only
     covers (manual blinds, 0..100 % sensors): the sun behind a hand-drawn blind
@@ -50,7 +52,7 @@ def compute_shading_factor(
     if not positions:
         return 1.0
     avg = sum(positions) / len(positions)
-    return 1.0 - max_effectiveness * (1.0 - avg / 100.0)
+    return 1.0 - effectiveness * (1.0 - avg / 100.0)
 
 
 @dataclass
@@ -184,6 +186,7 @@ class CoverManager:
         forced_unknown: bool = False,
         current_temp: float | None = None,
         solar_gated: bool = True,
+        shade_effectiveness: float = DEFAULT_COVER_SHADING_EFFECTIVENESS,
     ) -> CoverDecision:
         """Evaluate whether to change cover positions this cycle.
 
@@ -293,13 +296,24 @@ class CoverManager:
             # Hysteresis band — hold
             return CoverDecision(target_position=current, changed=False, reason="hysteresis_hold")
 
+        if shade_effectiveness <= 0.0:
+            # Closing cannot reduce the solar heat load with ineffective covers.
+            # Release a position RoomMind owns for shading; forced/schedule
+            # positions were already handled above.
+            return self._retract_decision(
+                state,
+                "shading_ineffective",
+                "shading_ineffective_retract",
+                hold_time_ok=hold_time_ok,
+            )
+
         if covers_snap_deploy:
             desired_pos = covers_min_position
         elif shade_by_need:
             # Close just far enough that the solar overshoot left over is the
             # threshold: shading factor threshold/excess, cover effectiveness
             # COVER_MAX_EFFECTIVENESS. The unit cools what is left, the room keeps daylight.
-            needed = (1.0 - covers_deploy_threshold / excess) / COVER_MAX_EFFECTIVENESS
+            needed = (1.0 - covers_deploy_threshold / excess) / shade_effectiveness
             desired_pos = max(covers_min_position, 100 - int(min(1.0, needed) * 100))
         else:
             raw_close_pct = min(100, int((excess - covers_deploy_threshold) * COVER_POS_SCALE))

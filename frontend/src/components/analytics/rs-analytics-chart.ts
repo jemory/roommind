@@ -249,6 +249,7 @@ export class RsAnalyticsChart extends LitElement {
                       html`<div class="panel-title" style="top: ${tops[i] - 17}px">
                         ${panelTitle(p, l, {
                           temp: tempUnit(this.hass),
+                          rate: `${tempUnit(this.hass)}/h`,
                           price: this.data?.price_unit ?? "",
                         })}
                       </div>`,

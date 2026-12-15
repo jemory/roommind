@@ -38,10 +38,16 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections import deque
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
-from ..const import DEFAULT_SOLAR_LUX_FULL_SCALE
+from ..const import (
+    COVER_SHADING_EFFECTIVENESS_MAX,
+    COVER_SHADING_EFFECTIVENESS_MIN,
+    DEFAULT_COVER_SHADING_EFFECTIVENESS,
+    DEFAULT_SOLAR_LUX_FULL_SCALE,
+)
 from .rebound import (
     MODE_CIRCULATING,
     drive_for_mode,
@@ -50,11 +56,13 @@ from .rebound import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# Version stamp of the persisted EKF layout (9 states, coupled forced air).
+# Version stamp of the persisted EKF layout (10 states, coupled forced air).
+# v9 adds shade_effectiveness, the learned share of solar heat blocked by
+# fully closed covers.
 # v8 adds the regressor signature, which records the solar input and the house
 # reference the parameters were learned against, so a configuration change can
 # relearn exactly the affected parameters instead of everything or nothing.
-EKF_VERSION = 8
+EKF_VERSION = 9
 
 # Highest version whose alpha-pegged recovery still applies. It was written as
 # ``version < EKF_VERSION`` when 7 was current, so it means "up to v6": bumping
@@ -75,6 +83,7 @@ def regressor_signature(
     *,
     lux_sensor: str = "",
     lux_full_scale: float = DEFAULT_SOLAR_LUX_FULL_SCALE,
+    shade_learned: bool = False,
 ) -> dict[str, str]:
     """Describe the inputs a room's parameters are fitted against.
 
@@ -93,6 +102,8 @@ def regressor_signature(
             both the azimuthal and the horizontal irradiance as the solar
             regressor, so the signature names the sensor and its full-sun scale.
         lux_full_scale: lux value corresponding to q_solar = 1 (full sun).
+        shade_learned: True when the room has covers and the EKF learns their
+            shade effectiveness as a model state.
 
     Returns:
         ``{"solar": <signature>, "ref": "global"|"local"}``.
@@ -109,7 +120,10 @@ def regressor_signature(
     else:
         azimuths = sorted({int(round(float(azimuth))) % 360 for azimuth in solar_azimuths})
         solar = LEGACY_SOLAR_REGRESSOR if not azimuths else ",".join(str(azimuth) for azimuth in azimuths)
-    return {"solar": solar, "ref": "local" if local_reference else "global"}
+    result = {"solar": solar, "ref": "local" if local_reference else "global"}
+    if shade_learned:
+        result["shade"] = "learned"
+    return result
 
 
 # Below this the exact solution's ``1 / lam`` gain is replaced by an Euler step.
@@ -122,6 +136,11 @@ _HOUSE_EXCITE_MIN = 0.15
 # The air/mass regressor only teaches beta_f when it carries a real fraction of
 # a charged/discharged air node.
 _FAST_EXCITE_MIN = 0.05
+# The shade state is only identifiable when recent sunlit steps saw the covers
+# in meaningfully different positions. A rolling window of the last sunlit
+# (non-heating) closed fractions gates that learning.
+_SHADE_WINDOW_STEPS = 240
+_SHADE_EXCITE_MIN_RANGE = 0.25
 
 
 # ---------------------------------------------------------------------------
@@ -440,13 +459,16 @@ class _StepTerms(NamedTuple):
     euler: bool
     door_mix_factor: float
     door_supply_factor: float
+    shade_closed_fraction: float
+    shade_effectiveness: float
+    beta_s: float
 
 
 class ThermalEKF:
     """Extended Kalman Filter for the coupled forced-air RC model.
 
     Augmented state vector x = [T, alpha_out, alpha_house, beta_h, beta_c,
-    beta_fan, beta_s, beta_o, beta_f]:
+    beta_fan, beta_s, beta_o, beta_f, shade_effectiveness]:
 
       T            = room temperature [degC]  (directly measured)
       alpha_out    = U/C  outdoor heat loss rate [1/h]
@@ -457,6 +479,7 @@ class ThermalEKF:
       beta_s       = Q_solar/C  solar gain rate [degC/h per unit q_solar]
       beta_o       = Q_occupancy/C  occupancy gain rate [degC/h]
       beta_f       = Q_fast/C  air/mass offset rate [degC/h]
+      shade_effectiveness = share of solar gain blocked by fully closed covers [0..1]
 
     The predict step uses the analytical coupled solution; parameters are
     random walks (constant + process noise) so they adapt slowly.  Each
@@ -468,6 +491,8 @@ class ThermalEKF:
       * beta_h / beta_c: a heating / cooling step
       * beta_s: sunlight, but not while heating (the emitter mismatch would
         be absorbed by the solar gain)
+      * shade_effectiveness: sunlight, not while heating, and only once the
+        recent closed fractions show enough variation to separate it from beta_s
       * beta_o: occupied step
       * beta_f: a step whose forced-air charge is meaningfully off zero
 
@@ -489,6 +514,7 @@ class ThermalEKF:
     _STATE_BETA_S: int = 6
     _STATE_BETA_O: int = 7
     _STATE_BETA_F: int = 8
+    _STATE_SHADE: int = 9
 
     # Innovation outlier threshold (in standard deviations)
     _ANOMALY_SIGMA: float = 4.0
@@ -512,6 +538,8 @@ class ThermalEKF:
     _BETA_O_MAX: float = 10.0  # large occupancy gain (many people / small room)
     _BETA_F_MIN: float = 0.0  # no air/mass offset (forced air into a heavy, well-mixed room)
     _BETA_F_MAX: float = 20.0
+    _SHADE_MIN: float = COVER_SHADING_EFFECTIVENESS_MIN
+    _SHADE_MAX: float = COVER_SHADING_EFFECTIVENESS_MAX
 
     # Default initial parameter values (C=1 normalization)
     _DEFAULT_ALPHA: float = 0.12  # ~8 h time constant (moderate residential room)
@@ -522,6 +550,7 @@ class ThermalEKF:
     _DEFAULT_BETA_S: float = 0.5  # small initial solar gain; learns from data
     _DEFAULT_BETA_O: float = 0.3  # ~100 W body heat, C=1 normalized
     _DEFAULT_BETA_F: float = 0.3  # forced air leads the mass by a few tenths of a K
+    _DEFAULT_SHADE: float = DEFAULT_COVER_SHADING_EFFECTIVENESS
 
     # Process noise (diagonal of Q_noise matrix); parameters are mode-gated:
     # only observable parameters receive drift noise.
@@ -533,6 +562,7 @@ class ThermalEKF:
     _Q_BETA_S: float = 1e-5  # solar gain drift
     _Q_BETA_O: float = 1e-6  # occupancy gain drift
     _Q_BETA_F: float = 1e-5  # air/mass offset drift
+    _Q_SHADE: float = 2e-5  # cover shade effectiveness drift
 
     # Measurement noise
     _R: float = 0.04  # sensor noise variance (0.2 degC std)
@@ -547,6 +577,7 @@ class ThermalEKF:
     _P_INIT_BETA_S: float = 2.0  # sigma 1.4 around default 0.5
     _P_INIT_BETA_O: float = 0.5  # sigma 0.7 around default 0.3
     _P_INIT_BETA_F: float = 2.0  # sigma 1.4 around default 0.3
+    _P_INIT_SHADE: float = 0.09  # sigma 0.3 around the 0.35 prior
 
     # Window-open heat exchange multiplier
     _K_WINDOW_DEFAULT: float = 5.0  # initial: 5x faster than closed
@@ -557,7 +588,7 @@ class ThermalEKF:
     _K_WINDOW_MIN_DELTA_T: float = 0.1  # min |T_outdoor - T_room| for learning
 
     # Number of state dimensions
-    _N: int = 9
+    _N: int = 10
 
     def __init__(self, T_init: float = 20.0) -> None:
         self._x: list[float] = [
@@ -570,6 +601,7 @@ class ThermalEKF:
             self._DEFAULT_BETA_S,
             self._DEFAULT_BETA_O,
             self._DEFAULT_BETA_F,
+            self._DEFAULT_SHADE,
         ]
         diag = self._p_init_diag()
         self._P: list[list[float]] = [[diag[i] if i == j else 0.0 for j in range(self._N)] for i in range(self._N)]
@@ -593,6 +625,8 @@ class ThermalEKF:
         self._err_n: int = 0
         # Which states the last predict step could observe.
         self._excited: list[bool] = [True] * self._N
+        # Recent sunlit closed fractions, for identifying shade_effectiveness.
+        self._shade_window: deque[float] = deque(maxlen=_SHADE_WINDOW_STEPS)
         # The inputs these parameters are fitted against (see regressor_signature).
         # A fresh model starts on the legacy ones, so a room that configures
         # neither orientation nor topology keeps learning exactly as it always did.
@@ -613,6 +647,7 @@ class ThermalEKF:
             cls._P_INIT_BETA_S,
             cls._P_INIT_BETA_O,
             cls._P_INIT_BETA_F,
+            cls._P_INIT_SHADE,
         ]
 
     # -- public API ----------------------------------------------------------
@@ -697,6 +732,7 @@ class ThermalEKF:
         u_fan: float = 1.0,
         door_mix_factor: float = 1.0,
         door_supply_factor: float = 1.0,
+        shade_closed_fraction: float = 0.0,
     ) -> float:
         """Prediction uncertainty in degC for a given operating point.
 
@@ -729,6 +765,7 @@ class ThermalEKF:
             u_fan=u_fan,
             door_mix_factor=door_mix_factor,
             door_supply_factor=door_supply_factor,
+            shade_closed_fraction=shade_closed_fraction,
         )
 
         # P_pred = F @ P @ F^T + Q_noise (only need element [0][0])
@@ -743,6 +780,15 @@ class ThermalEKF:
     def k_window(self) -> float:
         """Learned window heat-exchange multiplier."""
         return self._k_window
+
+    @property
+    def shade_effectiveness(self) -> float:
+        """Learned solar-heat share blocked by fully closed covers [0..1]."""
+        return self._x[self._STATE_SHADE]
+
+    def shade_is_learned(self) -> bool:
+        """Whether cover position variation has moved the shade state off its prior."""
+        return self.is_param_learned(self._STATE_SHADE)
 
     @property
     def residual_scale(self) -> float:
@@ -851,6 +897,7 @@ class ThermalEKF:
         door_mix_factor: float = 1.0,
         door_supply_factor: float = 1.0,
         u_fan: float = 1.0,
+        shade_closed_fraction: float = 0.0,
     ) -> None:
         """Run one full EKF cycle: predict then update with measurement.
 
@@ -903,6 +950,7 @@ class ThermalEKF:
             door_mix_factor=door_mix_factor,
             door_supply_factor=door_supply_factor,
             u_fan=u_fan,
+            shade_closed_fraction=shade_closed_fraction,
         )
 
         # --- Update step ---
@@ -980,6 +1028,7 @@ class ThermalEKF:
         door_mix_factor: float = 1.0,
         door_supply_factor: float = 1.0,
         u_fan: float = 1.0,
+        shade_closed_fraction: float = 0.0,
     ) -> _StepTerms:
         """Evaluate one analytical predict step for the state vector *x*.
 
@@ -1002,7 +1051,10 @@ class ThermalEKF:
         elif mode == "cooling":
             q_active = -x[self._STATE_BETA_C] * power_fraction
         u_src = door_supply_factor * q_active
-        u_src += x[self._STATE_BETA_S] * q_solar
+        beta_s = x[self._STATE_BETA_S]
+        shade_effectiveness = x[self._STATE_SHADE]
+        shade_factor = 1.0 - shade_effectiveness * shade_closed_fraction
+        u_src += beta_s * q_solar * shade_factor
         u_src += x[self._STATE_BETA_O] * q_occupancy
         u_src += x[self._STATE_BETA_F] * r_fast
 
@@ -1025,6 +1077,9 @@ class ThermalEKF:
                 euler=True,
                 door_mix_factor=door_mix_factor,
                 door_supply_factor=door_supply_factor,
+                shade_closed_fraction=shade_closed_fraction,
+                shade_effectiveness=shade_effectiveness,
+                beta_s=beta_s,
             )
 
         T_eq = (alpha_out * T_outdoor + gamma * T_h + u_src) / lam
@@ -1048,6 +1103,9 @@ class ThermalEKF:
             euler=False,
             door_mix_factor=door_mix_factor,
             door_supply_factor=door_supply_factor,
+            shade_closed_fraction=shade_closed_fraction,
+            shade_effectiveness=shade_effectiveness,
+            beta_s=beta_s,
         )
 
     def _compute_jacobian(
@@ -1065,6 +1123,7 @@ class ThermalEKF:
         door_mix_factor: float = 1.0,
         door_supply_factor: float = 1.0,
         u_fan: float = 1.0,
+        shade_closed_fraction: float = 0.0,
     ) -> list[list[float]]:
         """Exact 9x9 Jacobian of the state transition at state *x*.
 
@@ -1096,6 +1155,7 @@ class ThermalEKF:
             door_mix_factor=door_mix_factor,
             door_supply_factor=door_supply_factor,
             u_fan=u_fan,
+            shade_closed_fraction=shade_closed_fraction,
         )
         return self._jacobian_from_terms(terms, mode, power_fraction, q_solar, q_occupancy)
 
@@ -1114,6 +1174,7 @@ class ThermalEKF:
             F[i][i] = 1.0
 
         supply = terms.door_supply_factor * power_fraction
+        shade_step = terms.shade_effectiveness * terms.shade_closed_fraction
         if terms.euler:
             F[0][self._STATE_T] = 1.0 - terms.lam * terms.dt_h
             F[0][self._STATE_ALPHA] = terms.dt_h * (terms.T_outdoor - terms.T)
@@ -1121,7 +1182,8 @@ class ThermalEKF:
             F[0][self._STATE_BETA_H] = terms.dt_h * supply if mode == "heating" else 0.0
             F[0][self._STATE_BETA_C] = -terms.dt_h * supply if mode == "cooling" else 0.0
             F[0][self._STATE_BETA_FAN] = terms.dt_h * terms.door_mix_factor * terms.u_fan_eff * (terms.T_h - terms.T)
-            F[0][self._STATE_BETA_S] = terms.dt_h * q_solar
+            F[0][self._STATE_BETA_S] = terms.dt_h * q_solar * (1.0 - shade_step)
+            F[0][self._STATE_SHADE] = terms.dt_h * -terms.beta_s * q_solar * terms.shade_closed_fraction
             F[0][self._STATE_BETA_O] = terms.dt_h * q_occupancy
             F[0][self._STATE_BETA_F] = terms.dt_h * terms.r_fast
             return F
@@ -1136,7 +1198,8 @@ class ThermalEKF:
         F[0][self._STATE_BETA_H] = terms.gain * supply if mode == "heating" else 0.0
         F[0][self._STATE_BETA_C] = -terms.gain * supply if mode == "cooling" else 0.0
         F[0][self._STATE_BETA_FAN] = terms.u_fan_eff * coupling
-        F[0][self._STATE_BETA_S] = terms.gain * q_solar
+        F[0][self._STATE_BETA_S] = terms.gain * q_solar * (1.0 - shade_step)
+        F[0][self._STATE_SHADE] = terms.gain * -terms.beta_s * q_solar * terms.shade_closed_fraction
         F[0][self._STATE_BETA_O] = terms.gain * q_occupancy
         F[0][self._STATE_BETA_F] = terms.gain * terms.r_fast
         return F
@@ -1160,6 +1223,8 @@ class ThermalEKF:
         # heating, the innovation is dominated by how far the emitter's real
         # output differs from beta_h * power_fraction, and beta_s would absorb it.
         excited[self._STATE_BETA_S] = q_solar > 0.0 and mode != "heating"
+        shade_range = max(self._shade_window) - min(self._shade_window) if len(self._shade_window) >= 2 else 0.0
+        excited[self._STATE_SHADE] = q_solar > 0.0 and mode != "heating" and shade_range >= _SHADE_EXCITE_MIN_RANGE
         excited[self._STATE_BETA_O] = q_occupancy > 0.0
         excited[self._STATE_BETA_F] = abs(terms.r_fast) > _FAST_EXCITE_MIN
         # A parameter the step cannot move gets no gain either, whatever its
@@ -1182,8 +1247,11 @@ class ThermalEKF:
         door_mix_factor: float = 1.0,
         door_supply_factor: float = 1.0,
         u_fan: float = 1.0,
+        shade_closed_fraction: float = 0.0,
     ) -> None:
         """EKF predict: propagate state and covariance forward."""
+        if q_solar > 0.0 and mode != "heating":
+            self._shade_window.append(max(0.0, min(1.0, shade_closed_fraction)))
         terms = self._step_terms(
             self._x,
             T_outdoor,
@@ -1197,6 +1265,7 @@ class ThermalEKF:
             door_mix_factor=door_mix_factor,
             door_supply_factor=door_supply_factor,
             u_fan=u_fan,
+            shade_closed_fraction=shade_closed_fraction,
         )
         self._x = [terms.T_new] + self._x[1:]
 
@@ -1222,6 +1291,7 @@ class ThermalEKF:
             self._Q_BETA_S if self._excited[self._STATE_BETA_S] else 0.0,
             self._Q_BETA_O if self._excited[self._STATE_BETA_O] else 0.0,
             self._Q_BETA_F if self._excited[self._STATE_BETA_F] else 0.0,
+            self._Q_SHADE if self._excited[self._STATE_SHADE] else 0.0,
         ]
 
         N = self._N
@@ -1305,6 +1375,7 @@ class ThermalEKF:
             (self._STATE_BETA_S, self._BETA_S_MIN, self._BETA_S_MAX),
             (self._STATE_BETA_O, self._BETA_O_MIN, self._BETA_O_MAX),
             (self._STATE_BETA_F, self._BETA_F_MIN, self._BETA_F_MAX),
+            (self._STATE_SHADE, self._SHADE_MIN, self._SHADE_MAX),
         )
         for idx, low, high in bounds:
             self._x[idx] = max(low, min(high, self._x[idx]))
@@ -1354,7 +1425,7 @@ class ThermalEKF:
     # -- serialization -------------------------------------------------------
 
     def to_dict(self) -> dict:
-        """Serialize the full 9-state EKF for persistence."""
+        """Serialize the full 10-state EKF for persistence."""
         return {
             "ekf_version": self.EKF_VERSION,
             "regressor": dict(self._regressor),
@@ -1403,7 +1474,8 @@ class ThermalEKF:
     def apply_regressor_signature(self, signature: Mapping[str, str]) -> tuple[str, ...]:
         """Adopt *signature*, relearning exactly the parameters its inputs changed.
 
-        ``beta_s`` is only meaningful for the solar input it was fitted against, and
+        ``beta_s`` and the learned shade effectiveness are only meaningful for
+        the solar input and cover model they were fitted against, and
         ``alpha_house`` and ``beta_fan`` only for the reference temperature they
         couple the room to, so a changed input resets those parameters and nothing
         else. An unchanged signature is a no-op: that is what keeps a room which
@@ -1415,9 +1487,15 @@ class ThermalEKF:
         current = dict(self._regressor)
         target = dict(signature)
         reset: list[str] = []
-        if target.get("solar", LEGACY_SOLAR_REGRESSOR) != current.get("solar", LEGACY_SOLAR_REGRESSOR):
+        solar_changed = target.get("solar", LEGACY_SOLAR_REGRESSOR) != current.get("solar", LEGACY_SOLAR_REGRESSOR)
+        shade_changed = target.get("shade") != current.get("shade")
+        if solar_changed or shade_changed:
             self.reset_parameter(self._STATE_BETA_S, self._DEFAULT_BETA_S)
             reset.append("beta_s")
+        if shade_changed:
+            self.reset_parameter(self._STATE_SHADE, self._DEFAULT_SHADE)
+            self._shade_window.clear()
+            reset.append("shade_effectiveness")
         if target.get("ref", "global") != current.get("ref", "global"):
             self.reset_parameter(self._STATE_ALPHA_HOUSE, self._DEFAULT_ALPHA_HOUSE)
             self.reset_parameter(self._STATE_BETA_FAN, self._DEFAULT_BETA_FAN)
@@ -1472,13 +1550,14 @@ class ThermalEKF:
 
     @classmethod
     def from_dict(cls, data: dict) -> ThermalEKF:
-        """Restore EKF from persisted data, migrating older layouts to 9 states.
+        """Restore EKF from persisted data, migrating older layouts to 10 states.
 
         Layouts seen in the wild:
           * 5 states: [T, alpha, beta_h, beta_c, beta_s]
           * 6 states (+ beta_o), and 6 states plus a separate ``beta_f`` block (v6)
           * 7 states: the full pre-forced-air vector
-          * 9 states: this version (``ekf_version`` 7)
+          * 9 states: the v7/v8 coupled model, before shade_effectiveness
+          * 10 states: this version (``ekf_version`` 9)
 
         Legacy layouts keep every learned value in its semantic slot; the two new
         parameters (alpha_house, beta_fan) start at their defaults with the
@@ -1489,8 +1568,14 @@ class ThermalEKF:
         old = cls._float_list(data.get("x"))
         new_x = list(ekf._x)
         new_layout = len(old) == cls._N
+        old_9_layout = len(old) == 9
         if new_layout:
             new_x = list(old)
+        elif old_9_layout:
+            # v7/v8 layout: the first nine semantic slots are unchanged; the
+            # learned shade_effectiveness starts at its prior.
+            for idx in range(9):
+                new_x[idx] = old[idx]
         elif 5 <= len(old) <= 7:
             # legacy layout [T, alpha, beta_h, beta_c, beta_s, beta_o?, beta_f?]
             new_x[cls._STATE_T] = old[0]
@@ -1512,6 +1597,10 @@ class ThermalEKF:
                 old_P = rows
         if new_layout and len(old_P) == cls._N:
             new_P = [list(row) for row in old_P]
+        elif old_9_layout and len(old_P) == 9:
+            for i in range(9):
+                for j in range(9):
+                    new_P[i][j] = old_P[i][j]
         elif old_P:
             # [T, alpha_out, beta_h, beta_c, beta_s, beta_o, beta_f] -> 9-state
             index_map = {
@@ -1595,10 +1684,13 @@ class ThermalEKF:
         if isinstance(raw_regressor, dict):
             saved_solar = raw_regressor.get("solar")
             saved_ref = raw_regressor.get("ref")
+            saved_shade = raw_regressor.get("shade")
             if isinstance(saved_solar, str):
                 regressor["solar"] = saved_solar
             if saved_ref in ("global", "local"):
                 regressor["ref"] = saved_ref
+            if isinstance(saved_shade, str):
+                regressor["shade"] = saved_shade
         ekf._regressor = regressor
         # Recovery migrations for models with alpha pegged at the upper bound.
         # Such models cannot escape on their own: 4-sigma anomaly detection
@@ -1641,6 +1733,7 @@ class ThermalEKF:
             cls._DEFAULT_BETA_S,
             cls._DEFAULT_BETA_O,
             cls._DEFAULT_BETA_F,
+            cls._DEFAULT_SHADE,
         )
         for offset, value in enumerate(defaults):
             ekf._x[offset + 1] = value
@@ -1714,6 +1807,7 @@ class RoomModelManager:
         door_mix_factor: float = 1.0,
         door_supply_factor: float = 1.0,
         u_fan: float = 1.0,
+        shade_closed_fraction: float = 0.0,
     ) -> None:
         """Feed an observed transition to the room's estimator."""
         est = self.get_estimator(area_id)
@@ -1732,6 +1826,7 @@ class RoomModelManager:
             door_mix_factor=door_mix_factor,
             door_supply_factor=door_supply_factor,
             u_fan=u_fan,
+            shade_closed_fraction=shade_closed_fraction,
         )
 
     def predict(
@@ -1792,6 +1887,7 @@ class RoomModelManager:
         u_fan: float = 1.0,
         door_mix_factor: float = 1.0,
         door_supply_factor: float = 1.0,
+        shade_closed_fraction: float = 0.0,
     ) -> float:
         """Return prediction uncertainty in degC for *area_id* at given conditions."""
         if area_id not in self._estimators:
@@ -1810,6 +1906,7 @@ class RoomModelManager:
             u_fan=u_fan,
             door_mix_factor=door_mix_factor,
             door_supply_factor=door_supply_factor,
+            shade_closed_fraction=shade_closed_fraction,
         )
 
     def get_mode_counts(self, area_id: str) -> tuple[int, int, int]:
@@ -1835,6 +1932,16 @@ class RoomModelManager:
         if est is None:
             return False
         return est.is_param_learned(state_idx)
+
+    def get_shade_effectiveness(self, area_id: str) -> float:
+        """Current learned cover shade effectiveness, or the prior without a model."""
+        est = self._estimators.get(area_id)
+        return est.shade_effectiveness if est is not None else DEFAULT_COVER_SHADING_EFFECTIVENESS
+
+    def is_shade_learned(self, area_id: str) -> bool:
+        """Whether the room has learned its cover shade effectiveness."""
+        est = self._estimators.get(area_id)
+        return est is not None and est.shade_is_learned()
 
     def sync_temperature(self, area_id: str, T_measured: float) -> None:
         """Set *area_id*'s temperature state to a measurement, keeping its parameters."""

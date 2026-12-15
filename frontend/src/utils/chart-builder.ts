@@ -25,16 +25,35 @@ const PANEL_BOTTOM = 24;
  * shows while its series has data and is not hidden in the legend. A new panel = an entry
  * here plus its series tagged with `panel` in buildChartSeries.
  */
-export type SubPanel = "outdoor" | "humidity" | "co2" | "price";
+export type SubPanel = "outdoor" | "solar" | "cover" | "humidity" | "co2" | "price";
 export const SUB_PANELS: Record<SubPanel, { height: number; series: string }> = {
   outdoor: { height: 68, series: "outdoor_temp" },
+  solar: { height: 84, series: "solar_gain" },
+  cover: { height: 56, series: "cover_closed_pct" },
   humidity: { height: 84, series: "humidity" },
   co2: { height: 68, series: "co2" },
   price: { height: 68, series: "price" },
 };
-export const SUB_PANEL_ORDER: readonly SubPanel[] = ["outdoor", "humidity", "co2", "price"];
+export const SUB_PANEL_ORDER: readonly SubPanel[] = [
+  "outdoor",
+  "solar",
+  "cover",
+  "humidity",
+  "co2",
+  "price",
+];
+const PANEL_OF_SERIES: Record<string, SubPanel> = {
+  outdoor_temp: "outdoor",
+  solar_gain: "solar",
+  solar_gain_open: "solar",
+  cover_closed_pct: "cover",
+  humidity: "humidity",
+  co2: "co2",
+  price: "price",
+};
 // Neutral: the line and area take the level colours (priceVisualMap), gold is the price target
 const PRICE_COLOR = "rgb(128, 128, 128)";
+const SOLAR_COLOR = "rgb(245, 158, 11)";
 /** Mirrors COMFORT_TOLERANCE_K (analytics_stats): the summary counts this far outside as on target. */
 const COMFORT_TOLERANCE_K = 0.5;
 // Far past any axis: a one-sided band runs off the plot (series are clipped to the grid)
@@ -143,6 +162,8 @@ function zoomOptions(axes: number[], touch: boolean, zoomed: boolean): Record<st
 const PANEL_TITLE_KEYS: Record<SubPanel | "main", TranslationKey> = {
   main: "analytics.temperature",
   outdoor: "analytics.panel_outdoor",
+  solar: "analytics.panel_solar",
+  cover: "analytics.panel_cover",
   humidity: "analytics.humidity",
   co2: "analytics.co2",
   price: "analytics.price",
@@ -152,17 +173,19 @@ const PANEL_TITLE_KEYS: Record<SubPanel | "main", TranslationKey> = {
 export function panelTitle(
   panel: SubPanel | "main",
   language: string,
-  units: { temp: string; price: string },
+  units: { temp: string; rate: string; price: string },
 ): string {
   const title = localize(PANEL_TITLE_KEYS[panel], language);
   const unit =
-    panel === "humidity"
-      ? "%"
-      : panel === "co2"
-        ? "ppm"
-        : panel === "price"
-          ? units.price
-          : units.temp;
+    panel === "solar"
+      ? units.rate
+      : panel === "cover" || panel === "humidity"
+        ? "%"
+        : panel === "co2"
+          ? "ppm"
+          : panel === "price"
+            ? units.price
+            : units.temp;
   return unit ? `${title} (${unit})` : title;
 }
 
@@ -308,6 +331,9 @@ export function buildChartSeries(
   const deviceTargetData: Array<[number, number]> = [];
   const humidityData: Array<[number, number]> = [];
   const co2Data: Array<[number, number]> = [];
+  const solarGainData: Array<[number, number]> = [];
+  const solarGainOpenData: Array<[number, number]> = [];
+  const coverClosedData: Array<[number, number]> = [];
   // Central HVAC: the house reference temperature and the humidity-corrected room temperature
   const houseData: Array<[number, number]> = [];
   const effectiveData: Array<[number, number]> = [];
@@ -348,6 +374,10 @@ export function buildChartSeries(
     if (!isOutdoor && p.device_setpoint != null) deviceTargetData.push([ts, d(p.device_setpoint)]);
     if (p.humidity != null) humidityData.push([ts, p.humidity]);
     if (p.co2 != null) co2Data.push([ts, p.co2]);
+    if (p.solar_gain != null) solarGainData.push([ts, toDisplayDelta(p.solar_gain, hass)]);
+    if (p.solar_gain_open != null)
+      solarGainOpenData.push([ts, toDisplayDelta(p.solar_gain_open, hass)]);
+    if (p.cover_closed_pct != null) coverClosedData.push([ts, p.cover_closed_pct]);
     if (!isOutdoor && p.house_temp != null) houseData.push([ts, d(p.house_temp)]);
     if (!isOutdoor && p.effective_temp != null) effectiveData.push([ts, d(p.effective_temp)]);
     if (targetBand && !isOutdoor) pushBand(p);
@@ -515,6 +545,49 @@ export function buildChartSeries(
       smooth: true,
       lineStyle: { width: 1.5, type: "dotted", opacity: 0.8 },
       yAxisIndex: 0,
+    });
+  }
+
+  if (solarGainData.length > 0) {
+    if (solarGainOpenData.length > 0) {
+      series.push({
+        id: "solar_gain_open",
+        type: "line",
+        name: localize("analytics.solar_gain_open", l),
+        color: SOLAR_COLOR,
+        data: solarGainOpenData,
+        showSymbol: false,
+        smooth: true,
+        lineStyle: { width: 1.5, type: "dashed", opacity: 0.8 },
+        panel: "solar",
+      });
+    }
+    series.push({
+      id: "solar_gain",
+      type: "line",
+      name: localize("analytics.solar_gain_with_covers", l),
+      color: SOLAR_COLOR,
+      data: solarGainData,
+      showSymbol: false,
+      smooth: true,
+      lineStyle: { width: 2 },
+      areaStyle: { color: SOLAR_COLOR, opacity: 0.16 },
+      panel: "solar",
+    });
+  }
+
+  if (coverClosedData.length > 0) {
+    series.push({
+      id: "cover_closed_pct",
+      type: "line",
+      name: localize("analytics.cover_closed", l),
+      color: colors.neutral,
+      data: coverClosedData,
+      showSymbol: false,
+      step: "end",
+      lineStyle: { width: 1.5 },
+      areaStyle: { color: colors.neutral, opacity: 0.12, origin: "start" },
+      panel: "cover",
     });
   }
 
@@ -765,6 +838,7 @@ export function buildChartOptions(
   const { hass, language: l, chartAnchor, rangeStart, rangeEnd } = ctx;
   const panels = ctx.panels ?? [];
   const unit = tempUnit(hass);
+  const rateUnit = `${unit}/h`;
 
   const yAxis: Record<string, unknown> = { type: "value", axisLabel: unitLabel(unit, hass) };
 
@@ -856,8 +930,7 @@ export function buildChartOptions(
         let markup = `<div style="font-weight:500;margin-bottom:4px">${time}</div>`;
         // Rows per panel, each panel under its own heading, so a value reads with its plot
         const groups = new Map<SubPanel | "main", string[]>();
-        const panelOf = (sid: string): SubPanel | "main" =>
-          SUB_PANEL_ORDER.find((p) => SUB_PANELS[p].series === sid) ?? "main";
+        const panelOf = (sid: string): SubPanel | "main" => PANEL_OF_SERIES[sid] ?? "main";
         let roomVal: number | null = null;
         let predVal: number | null = null;
         const hoverTs = params[0].value[0] / 1000;
@@ -891,6 +964,8 @@ export function buildChartOptions(
             if (level !== "good") value += ` (${localize(`analytics.humidity_${level}`, l)})`;
           }
           if (sid === "co2") value = `${formatNumber(v, hass, 0)} ppm`;
+          if (sid.startsWith("solar_gain")) value = `${formatNumber(v, hass, 2)}\u00A0${rateUnit}`;
+          if (sid === "cover_closed_pct") value = `${formatNumber(v, hass, 0)}\u00A0%`;
           if (sid === "price") {
             value = new Intl.NumberFormat(l, { maximumSignificantDigits: 4 }).format(v);
             if (ctx.priceUnit) value += `\u00A0${ctx.priceUnit}`;
@@ -943,6 +1018,12 @@ export function buildChartOptions(
           if (closest.blind_position != null) {
             // Home Assistant's position (100 = open), as on the room page
             markup += `<div style="opacity:0.75">${localize("analytics.blind_position", l)} ${formatPercent(closest.blind_position, hass)}</div>`;
+          }
+          if (closest.solar_gain != null && closest.solar_gain_open != null) {
+            const blocked = toDisplayDelta(closest.solar_gain_open - closest.solar_gain, hass);
+            if (blocked > 0.005) {
+              markup += `<div style="opacity:0.75">${localize("analytics.solar_blocked_by_covers", l)} ${formatNumber(blocked, hass, 2)}\u00A0${rateUnit}</div>`;
+            }
           }
         }
         // HA 2026.6's ha-chart-base pipes the tooltip formatter result through
@@ -1016,6 +1097,34 @@ function panelAxis(
     return { ...humidityAxis(points, gridIndex), axisLabel: unitLabel("%", hass) };
   if (panel === "outdoor") return outdoorAxis(points, gridIndex, hass);
   if (panel === "co2") return co2Axis(points, gridIndex, hass);
+  if (panel === "cover") {
+    return {
+      type: "value",
+      gridIndex,
+      min: 0,
+      max: 100,
+      interval: 50,
+      splitNumber: 2,
+      axisLabel: unitLabel("%", hass, { maximumFractionDigits: 0 }),
+    };
+  }
+  if (panel === "solar") {
+    const values = points.flatMap((p) =>
+      [p.solar_gain, p.solar_gain_open]
+        .filter((v): v is number => v != null)
+        .map((v) => toDisplayDelta(v, hass)),
+    );
+    const high = values.length > 0 ? Math.max(...values) : 0.2;
+    const max = Math.max(0.1, Math.ceil(high * 10) / 10);
+    return {
+      type: "value",
+      gridIndex,
+      min: 0,
+      max,
+      splitNumber: 2,
+      axisLabel: unitLabel(`${tempUnit(hass)}/h`, hass),
+    };
+  }
   // Price: whatever unit the source uses; bounds from the prices, the level bands reach far above
   const prices = points.map((p) => p.price).filter((v): v is number => v != null);
   const low = prices.length > 0 ? prices.reduce((a, b) => Math.min(a, b)) : 0;

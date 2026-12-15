@@ -34,6 +34,30 @@ def test_write_and_read(history_dir):
     assert rows[0]["room_temp"] == "21.0"
 
 
+def test_solar_context_fields_round_trip_and_downsample(history_dir):
+    store = HistoryStore(history_dir)
+    for i in range(3):
+        store.record(
+            "living_room",
+            {
+                "room_temp": 21.0,
+                "outdoor_temp": 5.0,
+                "target_temp": 21.0,
+                "mode": "idle",
+                "solar_q": 0.8 - i * 0.1,
+                "cover_closed_fraction": 0.5 + i * 0.1,
+                "model_solar": 0.2,
+            },
+            timestamp=1000 + i * 60,
+        )
+    rows = store.read_detail("living_room")
+    assert rows[0]["solar_q"] == "0.8"
+    assert rows[0]["cover_closed_fraction"] == "0.5"
+    downsampled = store._downsample(rows, bucket_seconds=300)
+    assert downsampled[0]["solar_q"] == pytest.approx(0.7)
+    assert downsampled[0]["cover_closed_fraction"] == pytest.approx(0.6)
+
+
 def test_multiple_rooms(history_dir):
     """Each room has separate CSV files."""
     store = HistoryStore(history_dir)

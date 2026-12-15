@@ -8,7 +8,6 @@ from custom_components.roommind.const import (
     COVER_CONFIDENCE_REFERENCE_SOLAR,
     COVER_HYSTERESIS,
     COVER_LINEAR_LOOKAHEAD_H,
-    COVER_MAX_EFFECTIVENESS,
     COVER_MAX_PREDICTION_STD,
     COVER_MIN_HOLD_SECONDS,
     COVER_POS_DEADBAND,
@@ -19,6 +18,7 @@ from custom_components.roommind.const import (
     COVER_TRANSITION_SETTLE_S,
     COVER_USER_CONFLICT_THRESHOLD,
     COVER_USER_OVERRIDE_MINUTES,
+    DEFAULT_COVER_SHADING_EFFECTIVENESS,
 )
 from custom_components.roommind.managers.cover_manager import (
     CoverDecision,
@@ -34,7 +34,7 @@ def test_cover_constants_exist():
     assert COVER_HYSTERESIS == 1.0
     assert COVER_MIN_HOLD_SECONDS == 900
     assert COVER_POS_SCALE == 50.0
-    assert COVER_MAX_EFFECTIVENESS == 0.85
+    assert DEFAULT_COVER_SHADING_EFFECTIVENESS == 0.35
     assert COVER_USER_CONFLICT_THRESHOLD == 15
     assert COVER_USER_OVERRIDE_MINUTES == 60
     assert COVER_POS_DEADBAND == 20
@@ -90,15 +90,15 @@ def test_shading_factor_fully_open():
 
 
 def test_shading_factor_fully_closed():
-    assert abs(compute_shading_factor([0]) - 0.15) < 0.001
+    assert abs(compute_shading_factor([0]) - 0.65) < 0.001
 
 
 def test_shading_factor_half():
-    assert abs(compute_shading_factor([50]) - 0.575) < 0.001
+    assert abs(compute_shading_factor([50]) - 0.825) < 0.001
 
 
 def test_shading_factor_average_multiple():
-    assert abs(compute_shading_factor([0, 100]) - 0.575) < 0.001
+    assert abs(compute_shading_factor([0, 100]) - 0.825) < 0.001
 
 
 def test_shading_factor_no_covers():
@@ -117,6 +117,7 @@ _BASE_KWARGS = dict(
     forced_reason="",
     q_solar=0.5,
     current_temp=20.0,
+    shade_effectiveness=0.85,
 )
 
 
@@ -2256,3 +2257,30 @@ def test_room_override_at_night_end_keeps_the_covers_down_for_a_predicted_peak(m
     d = mgr.evaluate("lr", predicted_peak_temp=21.0, target_temp=21.0, **hot)
     assert d.changed is True
     assert d.target_position == 100
+
+
+def test_shade_by_need_uses_the_learned_effectiveness():
+    mgr = CoverManager()
+    d = mgr.evaluate(
+        "lr",
+        predicted_peak_temp=23.0,
+        target_temp=21.0,
+        shade_by_need=True,
+        **{**_BASE_KWARGS, "shade_effectiveness": 0.5},
+    )
+    # excess 2.0, threshold 1.5, effectiveness 0.5 -> close half way
+    assert d.changed is True
+    assert d.target_position == 50
+
+
+def test_zero_shade_effectiveness_does_not_try_to_shade():
+    mgr = CoverManager()
+    d = mgr.evaluate(
+        "lr",
+        predicted_peak_temp=30.0,
+        target_temp=21.0,
+        shade_by_need=True,
+        **{**_BASE_KWARGS, "shade_effectiveness": 0.0},
+    )
+    assert d.changed is False
+    assert d.reason == "shading_ineffective"

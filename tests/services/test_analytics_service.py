@@ -1004,7 +1004,9 @@ class TestBuildAnalyticsShadingFactor:
         store = MagicMock()
         store.get_settings.return_value = {"prediction_enabled": True}
         store.get_room.return_value = {"temperature_sensor": "sensor.temp"}
-        coordinator = _make_coordinator(estimator=_estimator(), rooms={"room1": {"blind_position": 50}})
+        coordinator = _make_coordinator(
+            estimator=_estimator(), rooms={"room1": {"blind_position": 50, "shading_factor": 0.5}}
+        )
 
         with (
             patch(
@@ -1014,17 +1016,82 @@ class TestBuildAnalyticsShadingFactor:
             ),
             patch("custom_components.roommind.services.analytics_service.is_room_mpc_ready", return_value=False),
             patch(
-                "custom_components.roommind.managers.cover_manager.compute_shading_factor",
-                return_value=0.5,
-            ) as mock_shading,
+                "custom_components.roommind.control.analytics_simulator.build_forecast_solar_series",
+                return_value=[0.1],
+            ) as mock_solar,
             patch(
                 "custom_components.roommind.control.analytics_simulator.simulate_prediction",
                 _mock_forecast(21.0),
             ) as mock_sim,
         ):
             await build_analytics_data(hass, "room1", "12h", store, coordinator)
-            mock_shading.assert_called_once_with([50])
+            assert mock_solar.call_args.kwargs["shading_factor"] == 0.5
             mock_sim.assert_called_once()
+
+
+class TestBuildAnalyticsSolarContext:
+    @pytest.mark.asyncio
+    async def test_points_decompose_solar_gain_with_and_without_covers(self):
+        hass = MagicMock()
+        hass.config.latitude = 48.0
+        hass.config.longitude = 11.0
+        _run_executor(hass)
+        now = time.time()
+        store = MagicMock()
+        store.get_settings.return_value = {"prediction_enabled": True}
+        store.get_room.return_value = {
+            "temperature_sensor": "sensor.temp",
+            "covers": ["cover.window"],
+        }
+        est = _estimator()
+        est._x[6] = 2.0
+        est._x[9] = 0.4
+        coordinator = _make_coordinator(
+            estimator=est,
+            rooms={"room1": {"shading_factor": 0.6}},
+            detail_rows=[
+                _detail_row(
+                    now - 120,
+                    model_solar="0.3",
+                    solar_q="0.5",
+                    cover_closed_fraction="0.8",
+                    blind_position="0",
+                ),
+                _detail_row(now - 60, model_solar="0.2"),
+            ],
+        )
+
+        with (
+            patch(
+                "custom_components.roommind.services.analytics_service._compute_target_forecast",
+                new_callable=AsyncMock,
+                return_value=[_forecast_point(now)],
+            ),
+            patch("custom_components.roommind.services.analytics_service.is_room_mpc_ready", return_value=False),
+            patch(
+                "custom_components.roommind.control.analytics_simulator.build_forecast_solar_series",
+                return_value=[0.1],
+            ),
+            patch(
+                "custom_components.roommind.control.analytics_simulator.simulate_prediction",
+                _mock_forecast(21.0),
+            ),
+        ):
+            result = await build_analytics_data(hass, "room1", "12h", store, coordinator)
+
+        detail = sorted(result["detail"], key=lambda p: p["ts"])
+        first, second = detail[0], detail[1]
+        assert first["solar_gain"] == pytest.approx(0.6)
+        assert first["solar_gain_open"] == pytest.approx(1.0)
+        assert first["cover_closed_pct"] == pytest.approx(80.0)
+        assert "solar_q" not in first and "cover_closed_fraction" not in first
+        # An older row without the raw solar context still explains its net solar gain.
+        assert second["solar_gain"] == pytest.approx(0.4)
+        assert "solar_gain_open" not in second
+        assert "cover_closed_pct" not in second
+        assert result["model"]["has_covers"] is True
+        assert result["model"]["shade_effectiveness"] == pytest.approx(0.4)
+        assert result["model"]["shade_learned"] is False
 
 
 class TestBuildAnalyticsOccupancy:

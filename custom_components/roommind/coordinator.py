@@ -258,6 +258,7 @@ class _RoomCycle:
     mold_boost: float = 0.0
     effective_temp: float | None = None
     shading_factor: float = 1.0
+    shade_closed_fraction: float = 0.0
     cover_result: CoverResult | None = None
     force_off: bool = False
     presence_away: bool = False
@@ -1010,6 +1011,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         )
         cover_positions = self._cover_orchestrator.read_positions(area_id, room)
         cycle.shading_factor = cover_positions.shading_factor
+        cycle.shade_closed_fraction = cover_positions.closed_fraction
         return cycle
 
     def _read_room_sensors(
@@ -1776,12 +1778,14 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             # even while the room is not trainable. get_estimator creates it.
             azimuths = room_solar_azimuths(cycle.room)
             local_reference = bool(reference_weights(topology, cycle.area_id, include_set))
+            shade_learned = bool(cycle.room.get("covers") or cycle.room.get("read_only_covers"))
             self._model_manager.get_estimator(cycle.area_id).apply_regressor_signature(
                 regressor_signature(
                     azimuths,
                     local_reference,
                     lux_sensor=lux_entity,
                     lux_full_scale=lux_scale,
+                    shade_learned=shade_learned,
                 )
             )
             mean_charge, _ = self._rebound_tracker.step(cycle.area_id, ekf_mode, dt_minutes)
@@ -1809,7 +1813,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 window_open=cycle.window_open,
                 raw_open=cycle.raw_open or cycle.window_pending,
                 q_residual=0.0,
-                shading_factor=cycle.shading_factor,
+                shade_closed_fraction=cycle.shade_closed_fraction,
                 q_solar=self._room_q_solar(cycle),
                 can_heat=cycle.room.get("climate_mode", "auto") != CLIMATE_MODE_COOL_ONLY,
                 can_cool=cycle.room.get("climate_mode", "auto") != CLIMATE_MODE_HEAT_ONLY,
@@ -1946,6 +1950,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             "price_shift_cool": cycle.price_shift[1],
             "price_level": price_signal.current_level if price_signal else None,
             "shading_factor": cycle.shading_factor,
+            "shade_closed_fraction": cycle.shade_closed_fraction,
             "q_occupancy": cycle.occupancy.effective_occupancy,
             "q_residual": 0.0,
             "n_observations": self._model_manager.get_n_observations(area_id),
@@ -2091,6 +2096,8 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             "window_open": cycle.window_open,
             "heating_power": state.get("heating_power", 0),
             "solar_irradiance": round(self._current_q_solar, 3),
+            "solar_q": round(self._room_q_solar(cycle), 3),
+            "cover_closed_fraction": round(cycle.shade_closed_fraction, 3),
             "blind_position": state.get("blind_position"),
             "cover_reason": state.get("cover_reason", ""),
             "device_setpoint": None,

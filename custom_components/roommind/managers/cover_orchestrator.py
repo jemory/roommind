@@ -27,6 +27,7 @@ from ..const import (
     COVER_SMOOTHING_RISE_MINUTES,
     COVER_SOLAR_MIN,
     DEFAULT_COMFORT_COOL,
+    DEFAULT_COVER_SHADING_EFFECTIVENESS,
     DEFAULT_COVERS_OUTDOOR_MIN_TEMP,
     MAX_SENSOR_STALENESS,
     MODE_COOLING,
@@ -42,7 +43,7 @@ from ..control.solar import (
     surface_irradiance_factor,
 )
 from ..utils.schedule_utils import resolve_schedule_index
-from .cover_manager import _SUPPORT_SET_POSITION, CoverDecision, CoverManager, compute_shading_factor
+from .cover_manager import _SUPPORT_SET_POSITION, CoverDecision, CoverManager
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -76,6 +77,7 @@ class CoverPositionResult:
 
     shading_factor: float
     positions: list[int]
+    closed_fraction: float = 0.0
     # Whether the room has motorized covers RoomMind may command. Read-only
     # covers still shade the room (shading_factor) without this being True.
     has_covers: bool = False
@@ -144,6 +146,10 @@ class CoverOrchestrator:
         """Update cloud forecast for solar trajectory prediction."""
         self._cloud_series = cloud_series
 
+    def _shade_effectiveness(self, area_id: str) -> float:
+        value = self._model_manager.get_shade_effectiveness(area_id)
+        return float(value) if isinstance(value, (int, float)) else DEFAULT_COVER_SHADING_EFFECTIVENESS
+
     def read_positions(self, area_id: str, room: dict[str, Any]) -> CoverPositionResult:
         """Read current cover positions from HA state and update cover manager.
 
@@ -179,10 +185,16 @@ class CoverOrchestrator:
             if pos is not None:
                 positions.append(pos)
 
-        shading_factor = compute_shading_factor(positions)
+        if positions:
+            closed_fraction = 1.0 - (sum(positions) / len(positions)) / 100.0
+            shading_factor = 1.0 - self._shade_effectiveness(area_id) * closed_fraction
+        else:
+            closed_fraction = 0.0
+            shading_factor = 1.0
         return CoverPositionResult(
             shading_factor=shading_factor,
             positions=positions,
+            closed_fraction=closed_fraction,
             has_covers=bool(room.get("covers")),
         )
 
@@ -441,6 +453,7 @@ class CoverOrchestrator:
             forced_unknown=_forced_unknown,
             current_temp=current_temp,
             solar_gated=_solar_gated,
+            shade_effectiveness=self._shade_effectiveness(area_id),
         )
         if (
             before is not None

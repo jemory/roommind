@@ -16,19 +16,20 @@ from custom_components.roommind.diagnostics import (
 
 
 def _make_estimator() -> MagicMock:
-    """Build a mock 9-state ThermalEKF estimator.
+    """Build a mock 10-state ThermalEKF estimator.
 
-    ``x = [T, alpha_out, alpha_house, beta_h, beta_c, beta_fan, beta_s, beta_o, beta_f]``
+    ``x = [T, alpha_out, alpha_house, beta_h, beta_c, beta_fan, beta_s, beta_o, beta_f, shade]``
     """
     est = MagicMock()
-    est._x = [20.0, 0.3, 0.2, 4.0, 3.5, 0.8, 0.5, 0.25, 0.35]
+    est._x = [20.0, 0.3, 0.2, 4.0, 3.5, 0.8, 0.5, 0.25, 0.35, 0.35]
     est._n_updates = 200
     est._n_idle = 120
     est._n_heating = 60
     est._n_cooling = 20
     est._n_circulating = 15
     est._applicable_modes = {"idle", "heating", "circulating"}
-    est._P = [[0.01 * (i == j) for j in range(9)] for i in range(9)]
+    est._P = [[0.01 * (i == j) for j in range(10)] for i in range(10)]
+    est.shade_is_learned.return_value = False
     est.prediction_std.return_value = 0.25
     est.confidence = 0.85
     rc = MagicMock()
@@ -96,7 +97,7 @@ def _thermostat_state(**attrs: object) -> MagicMock:
 
 
 def test_build_model_info():
-    """_build_model_info reads the 9-state Central Forced-Air EKF."""
+    """_build_model_info reads the 10-state Central Forced-Air EKF."""
     info = _build_model_info(_make_estimator())
 
     assert info["alpha_out"] == 0.3
@@ -114,7 +115,7 @@ def test_build_model_info():
     assert info["n_cooling"] == 20
     assert info["n_circulating"] == 15
     assert info["applicable_modes"] == ["circulating", "heating", "idle"]  # sorted
-    assert len(info["P_diagonal"]) == 9
+    assert len(info["P_diagonal"]) == 10
     assert info["confidence"] == 0.85
     assert "model_params" in info
 

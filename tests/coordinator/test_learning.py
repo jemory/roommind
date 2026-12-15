@@ -493,3 +493,25 @@ async def test_learning_uses_a_fresh_lux_reading(harness: Harness):
     await harness.cycle()
 
     coordinator._ekf_training.process.assert_called_once()
+
+
+async def test_covered_room_signature_marks_learned_shade(harness: Harness):
+    coordinator = await harness.seed({"living_room": make_room({"covers": ["cover.living"]})})
+    with patch.object(ThermalEKF, "apply_regressor_signature", autospec=True) as apply:
+        await harness.cycle()
+
+    living = coordinator._model_manager.get_estimator("living_room")
+    by_estimator = {id(call.args[0]): call.args[1] for call in apply.call_args_list}
+    assert by_estimator[id(living)] == regressor_signature([], False, shade_learned=True)
+
+
+async def test_training_receives_raw_solar_and_closed_fraction(harness: Harness, fake_states):
+    fake_states.set("cover.living", "open", {"current_position": 0, "supported_features": 15})
+    coordinator = await harness.seed({"living_room": make_room({"covers": ["cover.living"]})})
+    coordinator._ekf_training.process = MagicMock()
+
+    await harness.cycle()
+
+    kwargs = coordinator._ekf_training.process.call_args.kwargs
+    assert kwargs["shade_closed_fraction"] == pytest.approx(1.0)
+    assert kwargs["q_solar"] == pytest.approx(coordinator._current_q_solar_by_room["living_room"])

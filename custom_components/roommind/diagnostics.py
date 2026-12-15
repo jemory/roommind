@@ -63,8 +63,8 @@ HISTORY_48H_FIELDS = [f for f in DETAIL_FIELDS if f != "occupancy"]
 def _build_model_info(estimator: Any) -> dict[str, Any]:
     """Build model diagnostics from a ThermalEKF estimator.
 
-    The state vector is the 9-state Central Forced-Air model
-    ``x = [T, alpha_out, alpha_house, beta_h, beta_c, beta_fan, beta_s, beta_o, beta_f]``;
+    The state vector is the 10-state Central Forced-Air model
+    ``x = [T, alpha_out, alpha_house, beta_h, beta_c, beta_fan, beta_s, beta_o, beta_f, shade_effectiveness]``;
     ``alpha`` stays as an alias of ``alpha_out`` for consumers of the older export.
     """
     rc = estimator.get_model()
@@ -78,6 +78,8 @@ def _build_model_info(estimator: Any) -> dict[str, Any]:
         "beta_s": round(estimator._x[6], 4),
         "beta_o": round(estimator._x[7], 4),
         "beta_f": round(estimator._x[8], 4),
+        "shade_effectiveness": round(estimator._x[9], 4),
+        "shade_learned": bool(estimator.shade_is_learned()),
         "n_updates": estimator._n_updates,
         "n_idle": estimator._n_idle,
         "n_heating": estimator._n_heating,

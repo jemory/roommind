@@ -319,7 +319,7 @@ def test_rc_model_helpers_and_repr():
 # ThermalEKF: exact 9x9 Jacobian verified by finite differences
 # ---------------------------------------------------------------------------
 
-_JACOBIAN_STATE = [21.0, 0.12, 0.20, 4.0, 3.5, 0.80, 0.50, 0.30, 0.30]
+_JACOBIAN_STATE = [21.0, 0.12, 0.20, 4.0, 3.5, 0.80, 0.50, 0.30, 0.30, 0.35]
 _MODES = ["idle", "heating", "cooling", MODE_CIRCULATING]
 _REBOUND_BY_MODE = {
     "idle": 0.3,
@@ -330,6 +330,7 @@ _REBOUND_BY_MODE = {
 _JACOBIAN_INPUTS: dict[str, float] = {
     "power_fraction": 0.8,
     "q_solar": 0.4,
+    "shade_closed_fraction": 0.6,
     "q_occupancy": 1.0,
     "T_house": 25.0,
     "u_fan": 1.0,
@@ -366,7 +367,7 @@ def _fd_jacobian(
 
 
 @pytest.mark.parametrize("mode", _MODES)
-@pytest.mark.parametrize("index", range(9))
+@pytest.mark.parametrize("index", range(10))
 def test_ekf_jacobian_matches_finite_differences(mode: str, index: int) -> None:
     """Every F[0][i] is the exact derivative of the analytical predict map."""
     ekf = ThermalEKF()
@@ -381,7 +382,7 @@ def test_ekf_jacobian_excitation_pattern_is_physical(mode: str) -> None:
     """Only the parameters that act in a mode have a non-zero temperature entry."""
     ekf = ThermalEKF()
     F, numeric = _fd_jacobian(ekf, _JACOBIAN_STATE, 5.0, 0.1, mode, **_jacobian_inputs(mode))
-    always_on = {0, 1, 2, 6, 7, 8}
+    always_on = {0, 1, 2, 6, 7, 8, 9}
     expected_on = (
         always_on
         | {
@@ -391,7 +392,7 @@ def test_ekf_jacobian_excitation_pattern_is_physical(mode: str) -> None:
             "idle": set(),
         }[mode]
     )
-    for index in range(9):
+    for index in range(10):
         if index in expected_on:
             assert F[0][index] != 0.0, f"mode={mode}: F[0][{index}] should be non-zero"
         else:
@@ -411,12 +412,12 @@ def test_ekf_jacobian_is_identity_on_parameter_rows(mode: str) -> None:
 
 
 @pytest.mark.parametrize("mode", _MODES)
-@pytest.mark.parametrize("index", range(9))
+@pytest.mark.parametrize("index", range(10))
 def test_ekf_euler_jacobian_matches_finite_differences(monkeypatch: pytest.MonkeyPatch, mode: str, index: int) -> None:
     """The linearized lam -> 0 branch has its own exact Jacobian."""
     monkeypatch.setattr(tm, "_LAM_SMALL", 0.5)
     ekf = ThermalEKF()
-    state = [21.0, 0.0, 0.0, 4.0, 3.5, 0.80, 0.50, 0.30, 0.30]
+    state = [21.0, 0.0, 0.0, 4.0, 3.5, 0.80, 0.50, 0.30, 0.30, 0.35]
     F, numeric = _fd_jacobian(ekf, state, 5.0, 0.1, mode, **_jacobian_inputs(mode))
     assert F[0][index] == pytest.approx(numeric[index], rel=1e-5, abs=1e-9), (
         f"mode={mode} index={index}: analytic={F[0][index]!r} numeric={numeric[index]!r}"
@@ -425,7 +426,7 @@ def test_ekf_euler_jacobian_matches_finite_differences(monkeypatch: pytest.Monke
 
 def test_ekf_euler_branch_transition_is_linear():
     """lam=0: the transition is T + dt*(u_src - alpha*(T-T_out) + gamma*(T_h-T))."""
-    monkeypatch_state = [20.0, 0.0, 0.0, 4.0, 3.5, 0.8, 0.0, 0.0, 0.0]
+    monkeypatch_state = [20.0, 0.0, 0.0, 4.0, 3.5, 0.8, 0.0, 0.0, 0.0, 0.35]
     ekf = ThermalEKF()
     terms = ekf._step_terms(monkeypatch_state, 5.0, 0.5, "heating", power_fraction=1.0)
     assert terms.euler is True
@@ -435,13 +436,14 @@ def test_ekf_euler_branch_transition_is_linear():
 def test_ekf_exact_branch_transition_equals_the_rc_model():
     """The filter and the MPC model must predict identically for the same parameters."""
     ekf = ThermalEKF()
-    ekf._x = [21.0, 0.12, 0.20, 4.0, 3.5, 0.80, 0.50, 0.30, 0.30]
+    ekf._x = [21.0, 0.12, 0.20, 4.0, 3.5, 0.80, 0.50, 0.30, 0.30, 0.35]
     model = ekf.get_model()
     for mode, q_active in (("heating", 4.0), ("cooling", -3.5), ("idle", 0.0), (MODE_CIRCULATING, 0.0)):
         for rebound in (None, 0.3, -0.6):
             kwargs: dict[str, float | None] = {
                 "power_fraction": 0.7,
                 "q_solar": 0.4,
+                "shade_closed_fraction": 0.0,
                 "q_occupancy": 1.0,
                 "q_rebound": rebound,
                 "T_house": 24.0,
@@ -474,14 +476,14 @@ def test_ekf_exact_branch_transition_equals_the_rc_model():
 
 def test_ekf_version_and_initial_state():
     ekf = ThermalEKF()
-    assert EKF_VERSION == 8
-    assert ThermalEKF.EKF_VERSION == 8
-    assert ekf._N == 9
-    assert len(ekf._x) == 9
-    assert len(ekf._P) == 9
-    assert all(len(row) == 9 for row in ekf._P)
-    assert ekf._x[1:] == pytest.approx([0.12, 0.20, 4.0, 3.5, 0.80, 0.5, 0.3, 0.3])
-    assert [ekf._P[i][i] for i in range(9)] == pytest.approx([0.5, 0.04, 0.09, 9.0, 9.0, 1.0, 2.0, 0.5, 2.0])
+    assert EKF_VERSION == 9
+    assert ThermalEKF.EKF_VERSION == 9
+    assert ekf._N == 10
+    assert len(ekf._x) == 10
+    assert len(ekf._P) == 10
+    assert all(len(row) == 10 for row in ekf._P)
+    assert ekf._x[1:] == pytest.approx([0.12, 0.20, 4.0, 3.5, 0.80, 0.5, 0.3, 0.3, 0.35])
+    assert [ekf._P[i][i] for i in range(10)] == pytest.approx([0.5, 0.04, 0.09, 9.0, 9.0, 1.0, 2.0, 0.5, 2.0, 0.09])
     assert ekf._n_circulating == 0
     assert not ekf._initialized
     assert ekf.confidence == 0.0
@@ -930,7 +932,7 @@ def test_ekf_get_model_maps_every_parameter():
 
 def test_ekf_get_model_floors_negative_states():
     ekf = ThermalEKF()
-    ekf._x = [21.0, 0.0, -0.1, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]
+    ekf._x = [21.0, 0.0, -0.1, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0]
     model = ekf.get_model()
     assert model.U == pytest.approx(ThermalEKF._ALPHA_MIN)
     assert model.U_house == 0.0
@@ -940,9 +942,9 @@ def test_ekf_get_model_floors_negative_states():
 
 def test_ekf_is_param_learned_tracks_information():
     ekf = ThermalEKF()
-    assert [ekf.is_param_learned(i) for i in range(9)] == [False] * 9
+    assert [ekf.is_param_learned(i) for i in range(10)] == [False] * 10
     assert ekf.is_param_learned(-1) is False
-    assert ekf.is_param_learned(9) is False
+    assert ekf.is_param_learned(10) is False
     ekf.update(21.0, 10.0, "idle", 1.0)
     assert ekf.is_param_learned(0) is False  # initialization only
     ekf.update(21.0, 10.0, "idle", 1.0)
@@ -1178,7 +1180,7 @@ def test_ekf_window_open_second_sample_uses_ema():
 # ---------------------------------------------------------------------------
 
 
-def test_ekf_serialization_roundtrip_preserves_the_9_state_filter():
+def test_ekf_serialization_roundtrip_preserves_the_10_state_filter():
     true_model = _physical_model()
     ekf = ThermalEKF()
     T, T_out = 20.0, 5.0
@@ -1189,12 +1191,12 @@ def test_ekf_serialization_roundtrip_preserves_the_9_state_filter():
         ekf.update(T, T_out, mode, 3.0, q_rebound=0.2, T_house=19.0, u_fan=1.0)
     data = ekf.to_dict()
     restored = ThermalEKF.from_dict(data)
-    assert data["ekf_version"] == 8
-    assert len(data["x"]) == 9
-    assert len(data["P"]) == 9
+    assert data["ekf_version"] == 9
+    assert len(data["x"]) == 10
+    assert len(data["P"]) == 10
     assert restored._x == pytest.approx(ekf._x, rel=1e-9)
-    for i in range(9):
-        for j in range(9):
+    for i in range(10):
+        for j in range(10):
             assert restored._P[i][j] == pytest.approx(ekf._P[i][j], rel=1e-9)
     assert restored._n_updates == ekf._n_updates
     assert restored._n_heating == ekf._n_heating
@@ -1208,7 +1210,7 @@ def test_ekf_to_dict_writes_current_version_and_circulating_counter():
     ekf = _initialized_ekf()
     ekf.update(21.0, 10.0, MODE_CIRCULATING, 1.0, T_house=25.0, u_fan=1.0)
     data = ekf.to_dict()
-    assert data["ekf_version"] == 8
+    assert data["ekf_version"] == 9
     assert data["n_circulating"] == 1
 
 
@@ -1227,7 +1229,7 @@ def test_ekf_from_dict_migrates_the_v6_beta_f_block():
         "initialized": True,
     }
     ekf = ThermalEKF.from_dict(data)
-    assert ekf._x == pytest.approx([19.5, 0.09, 0.20, 5.0, 3.0, 0.80, 1.2, 0.4, 1.7])
+    assert ekf._x == pytest.approx([19.5, 0.09, 0.20, 5.0, 3.0, 0.80, 1.2, 0.4, 1.7, 0.35])
     # Learned values keep their own variance; the two new states start at the prior.
     assert ekf._P[0][0] == pytest.approx(0.1)
     assert ekf._P[1][1] == pytest.approx(0.1)
@@ -1253,7 +1255,7 @@ def test_ekf_from_dict_migrates_the_5_state_layout():
         "initialized": True,
     }
     ekf = ThermalEKF.from_dict(data)
-    assert ekf._x == pytest.approx([20.0, 0.15, 0.20, 3.0, 4.0, 0.80, 0.5, 0.3, 0.3])
+    assert ekf._x == pytest.approx([20.0, 0.15, 0.20, 3.0, 4.0, 0.80, 0.5, 0.3, 0.3, 0.35])
     assert ekf._P[5][5] == pytest.approx(ThermalEKF._P_INIT_BETA_FAN)
     assert ekf._P[7][7] == pytest.approx(ThermalEKF._P_INIT_BETA_O)
     assert ekf._P[8][8] == pytest.approx(ThermalEKF._P_INIT_BETA_F)
@@ -1269,7 +1271,7 @@ def test_ekf_from_dict_migrates_a_full_7_state_list():
         "initialized": True,
     }
     ekf = ThermalEKF.from_dict(data)
-    assert ekf._x == pytest.approx([20.0, 0.1, 0.20, 5.0, 3.0, 0.80, 1.0, 0.4, 1.5])
+    assert ekf._x == pytest.approx([20.0, 0.1, 0.20, 5.0, 3.0, 0.80, 1.0, 0.4, 1.5, 0.35])
     assert ekf._P[8][8] == pytest.approx(0.2)
 
 
@@ -1372,11 +1374,11 @@ def test_ekf_from_dict_resets_a_legacy_model_with_alpha_at_the_bound():
         "k_window_n": 42,
     }
     ekf = ThermalEKF.from_dict(data)
-    assert ekf._x[1:] == pytest.approx([0.12, 0.20, 4.0, 3.5, 0.80, 0.5, 0.3, 0.3])
+    assert ekf._x[1:] == pytest.approx([0.12, 0.20, 4.0, 3.5, 0.80, 0.5, 0.3, 0.3, 0.35])
     assert ekf._x[0] == pytest.approx(19.8)  # temperature state preserved
     assert ekf._P[0][0] == pytest.approx(0.1)
-    for i in range(9):
-        for j in range(9):
+    for i in range(10):
+        for j in range(10):
             if i != j:
                 assert ekf._P[i][j] == 0.0
     assert ekf._P[1][1] == pytest.approx(ThermalEKF._P_INIT_ALPHA)
@@ -1435,19 +1437,19 @@ def test_ekf_boost_covariance_widens_parameters_but_not_the_temperature():
     ekf.update(20.0, 10.0, "idle", 3.0)
     for _ in range(60):
         ekf.update(20.5, 10.0, "idle", 3.0)
-    before = [ekf._P[i][i] for i in range(9)]
+    before = [ekf._P[i][i] for i in range(10)]
     ekf.boost_covariance(2.5)
     assert ekf._P[0][0] == pytest.approx(before[0])
     p_init = ThermalEKF._p_init_diag()
-    for i in range(1, 9):
+    for i in range(1, 10):
         assert before[i] <= ekf._P[i][i] <= p_init[i] + 1e-12
-    for i in range(9):
-        for j in range(9):
+    for i in range(10):
+        for j in range(10):
             assert ekf._P[i][j] == pytest.approx(ekf._P[j][i], abs=1e-12)
     # Repeated calls stop at the prior variance.
     for _ in range(5):
         ekf.boost_covariance(10.0)
-    for i in range(1, 9):
+    for i in range(1, 10):
         assert ekf._P[i][i] <= p_init[i] + 1e-12
 
 
@@ -1904,3 +1906,75 @@ def test_v7_model_with_pegged_alpha_is_not_reset_by_the_v8_migration():
     ekf = ThermalEKF.from_dict(data)
 
     assert ekf._x[ThermalEKF._STATE_ALPHA] == pytest.approx(ThermalEKF._ALPHA_MAX)
+
+
+def test_v8_model_migrates_to_the_10_state_shade_filter():
+    old_x = [20.0, 0.12, 0.20, 4.0, 3.5, 0.8, 1.5, 0.3, 0.4]
+    old_P = [[0.1 if i == j else 0.0 for j in range(9)] for i in range(9)]
+    data = {
+        "ekf_version": 8,
+        "x": old_x,
+        "P": old_P,
+        "regressor": {"solar": "180", "ref": "local"},
+    }
+
+    ekf = ThermalEKF.from_dict(data)
+
+    assert ekf._x[:9] == pytest.approx(old_x)
+    assert ekf._x[ThermalEKF._STATE_SHADE] == pytest.approx(ThermalEKF._DEFAULT_SHADE)
+    for i in range(9):
+        assert ekf._P[i][i] == pytest.approx(0.1)
+    assert ekf._P[9][9] == pytest.approx(ThermalEKF._P_INIT_SHADE)
+    assert all(ekf._P[9][i] == 0.0 for i in range(9))
+
+
+def test_shade_effectiveness_needs_changing_cover_positions_to_learn():
+    ekf = ThermalEKF()
+    T = 21.0
+    ekf.update(T, 5.0, "idle", 3.0, T_house=20.0, q_solar=0.0)
+    for _ in range(200):
+        T += 0.02
+        ekf.update(T, 5.0, "idle", 3.0, T_house=20.0, q_solar=0.5, shade_closed_fraction=1.0)
+
+    # Constant closed covers cannot separate k from beta_s: the shade state stays at its prior.
+    assert ekf._x[ThermalEKF._STATE_SHADE] == pytest.approx(ThermalEKF._DEFAULT_SHADE)
+    assert not ekf.shade_is_learned()
+
+
+def test_shade_effectiveness_learns_from_open_and_closed_sunlit_steps():
+    true_model = RCModel(C=1.0, U=0.12, Q_solar=2.0, Q_occupancy=0.0, Q_fast=0.0, U_house=0.2, Q_fan=0.8)
+    ekf = ThermalEKF()
+    T = 21.0
+    ekf.update(T, 5.0, "idle", 3.0, T_house=20.0)
+    for i in range(2000):
+        q_solar = 0.6 if (i // 10) % 2 == 0 else 0.0
+        closed = 0.0 if (i // 20) % 2 == 0 else 1.0
+        T = true_model.predict(T, 5.0, 0.0, 3.0, q_solar=q_solar * (1.0 - 0.5 * closed), T_house=20.0, mode="idle")
+        ekf.update(T, 5.0, "idle", 3.0, q_solar=q_solar, shade_closed_fraction=closed, T_house=20.0)
+
+    assert ekf._x[ThermalEKF._STATE_SHADE] == pytest.approx(0.5, abs=0.12)
+    assert ekf._x[ThermalEKF._STATE_BETA_S] == pytest.approx(2.0, abs=0.25)
+    assert ekf.shade_is_learned()
+
+
+def test_regressor_signature_records_learned_shade():
+    signature = regressor_signature([180], False, shade_learned=True)
+    assert signature == {"solar": "180", "ref": "global", "shade": "learned"}
+    assert "shade" not in regressor_signature([180], False)
+
+
+def test_apply_regressor_signature_relearns_beta_s_and_shade_when_cover_model_changes():
+    ekf = _ekf_with_parameters(alpha_house=0.55, beta_s=7.5)
+    ekf._x[ThermalEKF._STATE_SHADE] = 0.7
+
+    reset = ekf.apply_regressor_signature(regressor_signature([180], False, shade_learned=True))
+
+    assert reset == ("beta_s", "shade_effectiveness")
+    assert ekf._x[ThermalEKF._STATE_BETA_S] == pytest.approx(ThermalEKF._DEFAULT_BETA_S)
+    assert ekf._x[ThermalEKF._STATE_SHADE] == pytest.approx(ThermalEKF._DEFAULT_SHADE)
+    assert ekf._x[ThermalEKF._STATE_ALPHA_HOUSE] == pytest.approx(0.55)
+
+    assert ekf.apply_regressor_signature(regressor_signature([180], False, shade_learned=True)) == ()
+
+    reset = ekf.apply_regressor_signature(regressor_signature([180], False))
+    assert reset == ("beta_s", "shade_effectiveness")

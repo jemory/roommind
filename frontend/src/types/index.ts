@@ -458,6 +458,12 @@ export interface AnalyticsDataPoint {
   heating_power?: number | null;
   /** Solar irradiance at this sample, missing on forecast points. */
   solar_irradiance?: number | null;
+  /** Model-estimated solar heating rate with covers (>0 °C/h), current parameters. */
+  solar_gain?: number | null;
+  /** Same solar heating rate with covers effectively open. */
+  solar_gain_open?: number | null;
+  /** Average share of configured covers closed at this sample (0–100). */
+  cover_closed_pct?: number | null;
   blind_position?: number | null;
   cover_reason?: string;
   device_setpoint?: number | null;
@@ -588,6 +594,9 @@ export interface AnalyticsData {
     /** Sun / occupancy were in the data (variance below its start), else the gain is the start guess */
     solar_learned?: boolean;
     occupancy_learned?: boolean;
+    has_covers?: boolean;
+    shade_effectiveness?: number;
+    shade_learned?: boolean;
     solar_gain_now?: number;
     solar_gain_today_max?: number;
     /** Learned blower-to-room mixing rate and whether it is learned yet. */
