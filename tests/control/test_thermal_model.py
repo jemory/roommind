@@ -1757,9 +1757,7 @@ def test_regressor_signature_names_the_lux_sensor_and_scale():
     )
     assert signature["solar"] == "lux:sensor.lux_smoothed@300000"
     # Same sensor and scale in a different numeric spelling must not look like a new input.
-    assert regressor_signature(
-        [225], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=300000.0
-    ) == signature
+    assert regressor_signature([225], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=300000.0) == signature
 
 
 def test_apply_regressor_signature_relearns_beta_s_for_lux_and_scale_changes():
@@ -1776,9 +1774,7 @@ def test_apply_regressor_signature_relearns_beta_s_for_lux_and_scale_changes():
     ekf._x[ThermalEKF._STATE_BETA_S] = 1.7
     assert (
         ekf.apply_regressor_signature(
-            regressor_signature(
-                [180], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=100_000.0
-            )
+            regressor_signature([180], False, lux_sensor="sensor.lux_smoothed", lux_full_scale=100_000.0)
         )
         == ()
     )

@@ -445,9 +445,7 @@ async def build_analytics_data(
                 "occupancy_trend_24h": _occupancy_trend(coordinator, area_id),
                 # Q_solar is the gain at full sun (q_solar = 1); these are what it means now and today
                 "solar_gain_now": round(
-                    rc_model.Q_solar
-                    * room_q
-                    * coordinator.rooms.get(area_id, {}).get("shading_factor", 1.0),
+                    rc_model.Q_solar * room_q * coordinator.rooms.get(area_id, {}).get("shading_factor", 1.0),
                     3,
                 ),
                 "solar_gain_today_max": round(

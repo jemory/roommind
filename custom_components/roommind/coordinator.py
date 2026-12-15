@@ -759,11 +759,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             scale = float(raw_scale)
         except (TypeError, ValueError):
             scale = DEFAULT_SOLAR_LUX_FULL_SCALE
-        if (
-            not math.isfinite(scale)
-            or scale < SOLAR_LUX_FULL_SCALE_MIN
-            or scale > SOLAR_LUX_FULL_SCALE_MAX
-        ):
+        if not math.isfinite(scale) or scale < SOLAR_LUX_FULL_SCALE_MIN or scale > SOLAR_LUX_FULL_SCALE_MAX:
             scale = DEFAULT_SOLAR_LUX_FULL_SCALE
         return entity, scale
 
